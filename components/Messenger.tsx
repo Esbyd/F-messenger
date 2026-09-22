@@ -1,0 +1,94 @@
+"use client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createClient } from "@/lib/supabase/client";
+import { Check, CheckCheck, FileText, Image as ImageIcon, MoreHorizontal, Paperclip, Plus, Search, Send, Settings, Smile, Users, Video, Phone, X, Reply, Pencil, Trash2, Bell, LogOut } from "lucide-react";
+
+type Msg={id:string;conversation_id:string;sender_id:string;body:string;created_at:string;edited_at?:string|null;reply_to?:string|null;attachment_url?:string|null;attachment_name?:string|null;attachment_type?:string|null;deleted_at?:string|null;};
+type Conv={id:string;title:string|null;is_group:boolean;last?:Msg;member_count?:number;};
+
+const EMOJIS=["😀","😂","😍","🥹","😎","👍","❤️","🔥","🎉","🙌","😅","🤝","✨","🚀","😢","😡"];
+
+export default function Messenger({userId}:{userId:string}) {
+  const supabase=useMemo(()=>createClient(),[]);
+  const [convs,setConvs]=useState<Conv[]>([]); const [active,setActive]=useState<Conv|null>(null);
+  const [messages,setMessages]=useState<Msg[]>([]); const [text,setText]=useState(""); const [query,setQuery]=useState("");
+  const [reply,setReply]=useState<Msg|null>(null); const [editing,setEditing]=useState<Msg|null>(null);
+  const [typing,setTyping]=useState(false); const [showSettings,setShowSettings]=useState(false); const [showEmoji,setShowEmoji]=useState(false);
+  const [profile,setProfile]=useState<any>(null); const [newGroup,setNewGroup]=useState(false); const [groupTitle,setGroupTitle]=useState("");
+  const fileRef=useRef<HTMLInputElement>(null); const timer=useRef<any>(null);
+
+  async function load() {
+    const {data:p}=await supabase.from("profiles").select("*").eq("id",userId).single(); setProfile(p);
+    const {data:m}=await supabase.from("conversation_members").select("conversation_id,conversations(id,title,is_group)").eq("user_id",userId);
+    const ids=(m||[]).map((x:any)=>x.conversations).filter(Boolean);
+    const enriched=await Promise.all(ids.map(async (c:any)=>{const {data:last}=await supabase.from("messages").select("*").eq("conversation_id",c.id).is("deleted_at",null).order("created_at",{ascending:false}).limit(1).maybeSingle(); return {...c,last};}));
+    setConvs(enriched); if(!active&&enriched[0]) setActive(enriched[0]);
+  }
+  async function loadMessages(c:Conv) {
+    const {data}=await supabase.from("messages").select("*").eq("conversation_id",c.id).order("created_at");
+    setMessages(data||[]);
+    await supabase.from("message_receipts").upsert({conversation_id:c.id,user_id:userId,last_read_at:new Date().toISOString()});
+  }
+  useEffect(()=>{load();},[]);
+  useEffect(()=>{if(active) loadMessages(active);},[active?.id]);
+
+  useEffect(()=>{
+    if(!active) return;
+    const channel=supabase.channel("chat:"+active.id)
+      .on("postgres_changes",{event:"INSERT",schema:"public",table:"messages",filter:`conversation_id=eq.${active.id}`},payload=>setMessages(x=>x.some(m=>m.id===payload.new.id)?x:[...x,payload.new as Msg]))
+      .on("postgres_changes",{event:"UPDATE",schema:"public",table:"messages",filter:`conversation_id=eq.${active.id}`},payload=>setMessages(x=>x.map(m=>m.id===payload.new.id?payload.new as Msg:m)))
+      .on("broadcast",{event:"typing"},({payload})=>{if(payload.userId!==userId){setTyping(!!payload.typing);}});
+    channel.subscribe();
+    return()=>{supabase.removeChannel(channel);};
+  },[active?.id,userId]);
+
+  function broadcastTyping(value:boolean){ if(!active)return; const ch=supabase.channel("chat:"+active.id); ch.send({type:"broadcast",event:"typing",payload:{userId,typing:value}}); }
+  function onText(v:string){setText(v); broadcastTyping(true); clearTimeout(timer.current); timer.current=setTimeout(()=>broadcastTyping(false),900);}
+
+  async function send() {
+    const body=text.trim(); if(!active||!body)return;
+    if(editing){await supabase.from("messages").update({body,edited_at:new Date().toISOString()}).eq("id",editing.id).eq("sender_id",userId);setEditing(null);}
+    else {await supabase.from("messages").insert({conversation_id:active.id,sender_id:userId,body,reply_to:reply?.id||null});}
+    setText("");setReply(null);broadcastTyping(false);
+  }
+  async function remove(m:Msg){await supabase.from("messages").update({deleted_at:new Date().toISOString(),body:"این پیام حذف شد."}).eq("id",m.id).eq("sender_id",userId);}
+  async function upload(file:File){
+    const fd=new FormData();fd.append("file",file);
+    const r=await fetch("/api/upload",{method:"POST",body:fd});const x=await r.json(); if(!r.ok)return alert(x.error||"آپلود ناموفق");
+    if(active) await supabase.from("messages").insert({conversation_id:active.id,sender_id:userId,body:x.name,attachment_url:x.url,attachment_name:x.name,attachment_type:x.type});
+  }
+  async function createGroup(){
+    if(!groupTitle.trim())return;
+    const {data:c,error}=await supabase.from("conversations").insert({title:groupTitle.trim(),is_group:true,created_by:userId}).select().single();
+    if(error)return alert(error.message);
+    await supabase.from("conversation_members").insert({conversation_id:c.id,user_id:userId,role:"owner"});
+    setGroupTitle("");setNewGroup(false);await load();setActive(c);
+  }
+  async function logout(){await supabase.auth.signOut();location.href="/auth";}
+
+  const filtered=convs.filter(c=>(c.title||"گفتگو").includes(query));
+  return <main className="shell"><section className="app">
+    <aside className="sidebar">
+      <div className="brand"><div className="brand-left"><div className="logo">N</div><div><div className="title">Nova</div><div className="sub">پیام‌رسان واقعی</div></div></div><button className="icon-btn" onClick={()=>setShowSettings(true)}><Settings size={17}/></button></div>
+      <div className="search"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="جست‌وجوی گفتگو..." /></div>
+      <div className="sidebar-actions"><button onClick={()=>setNewGroup(true)}><Users size={15}/> گروه جدید</button><button onClick={()=>fileRef.current?.click()}><Plus size={15}/> فایل</button></div>
+      <div className="chats">{filtered.map(c=><button className={"chat "+(active?.id===c.id?"active":"")} key={c.id} onClick={()=>setActive(c)}>
+        <div className="avatar">{c.is_group?"گ":"ک"}<span className="online"/></div><div className="chat-main"><div className="chat-top"><span className="chat-name">{c.title||"گفتگوی خصوصی"}</span><span className="time">{c.last?new Date(c.last.created_at).toLocaleTimeString("fa-IR",{hour:"2-digit",minute:"2-digit"}):""}</span></div><div className="preview">{c.last?.body||"گفتگوی جدید"}</div></div>
+      </button>)}</div>
+      <div className="profile"><div className="avatar">{(profile?.display_name||"ن").slice(0,1)}</div><div className="chat-main"><div className="chat-name">{profile?.display_name||"کاربر"}</div><div className="preview">{profile?.username?`@${profile.username}`:"آنلاین"}</div></div><button className="icon-btn" onClick={logout}><LogOut size={16}/></button></div>
+    </aside>
+    <section className="main">
+      <header className="header"><div className="contact"><div className="avatar">{active?.is_group?"گ":"ک"}<span className="online"/></div><div><h2>{active?.title||"گفتگو"}</h2><p>{typing?"در حال نوشتن...":"آنلاین"}</p></div></div><div className="header-actions"><button className="icon-btn"><Phone size={17}/></button><button className="icon-btn"><Video size={17}/></button><button className="icon-btn"><MoreHorizontal size={17}/></button></div></header>
+      <div className="messages">{!active?<div className="empty">یک گفتگو را انتخاب کنید</div>:messages.map(m=><div className={"msg-row "+(m.sender_id===userId?"me":"")} key={m.id}>
+        <div className="msg"><div className="msg-actions"><button onClick={()=>setReply(m)}><Reply size={12}/></button>{m.sender_id===userId&&<><button onClick={()=>{setEditing(m);setText(m.body)}}><Pencil size={12}/></button><button onClick={()=>remove(m)}><Trash2 size={12}/></button></>}</div>
+        {m.reply_to&&<div className="reply-preview">↪ پاسخ به پیام</div>
+        }{m.attachment_url?<a href={m.attachment_url} target="_blank" rel="noreferrer" className="attachment">{m.attachment_type?.startsWith("image/")?<img src={m.attachment_url} alt={m.attachment_name||"image"}/>:<><FileText size={20}/>{m.attachment_name}</>}</a>:<div>{m.body}</div>}
+        <div className="msg-meta"><span>{new Date(m.created_at).toLocaleTimeString("fa-IR",{hour:"2-digit",minute:"2-digit"})}</span>{m.edited_at&&<span>ویرایش‌شده</span>}{m.sender_id===userId&&<CheckCheck size={12}/>}</div></div></div>)}</div>
+      <div className="composer">{reply&&<div className="composer-context"><Reply size={14}/> پاسخ به پیام <button onClick={()=>setReply(null)}><X size={14}/></button></div>}{editing&&<div className="composer-context"><Pencil size={14}/> ویرایش پیام <button onClick={()=>setEditing(null)}><X size={14}/></button></div>}
+        <div className="composer-box"><button className="icon-btn" onClick={()=>fileRef.current?.click()}><Paperclip size={16}/></button><textarea value={text} onChange={e=>onText(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}}} placeholder="پیامتان را بنویسید..." /><button className="icon-btn" onClick={()=>setShowEmoji(!showEmoji)}><Smile size={16}/></button>{showEmoji&&<div className="emoji-picker">{EMOJIS.map(e=><button key={e} onClick={()=>setText(x=>x+e)}>{e}</button>)}</div>}</div><button className="send" onClick={send}><Send size={19}/></button>
+        <input ref={fileRef} hidden type="file" accept="image/*,.pdf,.zip,.doc,.docx,.txt" onChange={e=>e.target.files?.[0]&&upload(e.target.files[0])}/></div>
+    </section>
+    {showSettings&&<div className="modal-backdrop" onClick={()=>setShowSettings(false)}><div className="modal" onClick={e=>e.stopPropagation()}><button className="close" onClick={()=>setShowSettings(false)}><X/></button><h2>تنظیمات</h2><div className="setting-row"><Bell/> اعلان‌ها <input type="checkbox" defaultChecked/></div><div className="setting-row"><Users/> پروفایل عمومی <span>{profile?.display_name||"کاربر"}</span></div><button className="primary" onClick={logout}>خروج از حساب</button></div></div>}
+    {newGroup&&<div className="modal-backdrop"><div className="modal"><button className="close" onClick={()=>setNewGroup(false)}><X/></button><h2>ساخت گروه</h2><input className="modal-input" value={groupTitle} onChange={e=>setGroupTitle(e.target.value)} placeholder="نام گروه"/><button className="primary" onClick={createGroup}>ساخت گروه</button></div></div>}
+  </section></main>
+}
