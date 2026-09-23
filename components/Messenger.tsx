@@ -14,7 +14,7 @@ export default function Messenger({userId}:{userId:string}) {
   const [messages,setMessages]=useState<Msg[]>([]); const [text,setText]=useState(""); const [query,setQuery]=useState("");
   const [reply,setReply]=useState<Msg|null>(null); const [editing,setEditing]=useState<Msg|null>(null);
   const [typing,setTyping]=useState(false); const [showSettings,setShowSettings]=useState(false); const [showEmoji,setShowEmoji]=useState(false); const [showHeaderMenu,setShowHeaderMenu]=useState(false); const [notifications,setNotifications]=useState(true); const [notice,setNotice]=useState("");
-  const [profile,setProfile]=useState<any>(null); const [userResults,setUserResults]=useState<any[]>([]); const [newGroup,setNewGroup]=useState(false); const [groupTitle,setGroupTitle]=useState("");
+  const [profile,setProfile]=useState<any>(null); const [userResults,setUserResults]=useState<any[]>([]); const [groupResults,setGroupResults]=useState<any[]>([]); const [newGroup,setNewGroup]=useState(false); const [groupTitle,setGroupTitle]=useState("");
   const fileRef=useRef<HTMLInputElement>(null); const timer=useRef<any>(null); const searchRef=useRef<HTMLInputElement>(null); const messagesEndRef=useRef<HTMLDivElement>(null);
 
   async function load() {
@@ -74,9 +74,17 @@ export default function Messenger({userId}:{userId:string}) {
     let cancelled=false;
     const run=async()=>{
       const q=query.trim();
-      if(q.length<2){setUserResults([]);return;}
-      const {data}=await supabase.from("profiles").select("id,username,display_name,avatar_url").neq("id",userId).or(`username.ilike.%${q}%,display_name.ilike.%${q}%`).limit(12);
-      if(!cancelled)setUserResults(data||[]);
+      if(q.length<2){setUserResults([]);setGroupResults([]);return;}
+
+      const [{data:users},{data:groups}]=await Promise.all([
+        supabase.from("profiles").select("id,username,display_name,avatar_url").neq("id",userId).or(`username.ilike.%${q}%,display_name.ilike.%${q}%`).limit(12),
+        supabase.from("conversations").select("id,title,is_group,created_at").eq("is_group",true).ilike("title",`%${q}%`).limit(12)
+      ]);
+
+      if(!cancelled){
+        setUserResults(users||[]);
+        setGroupResults(groups||[]);
+      }
     };
     run();
     return()=>{cancelled=true;};
@@ -133,6 +141,17 @@ export default function Messenger({userId}:{userId:string}) {
     setQuery("");setUserResults([]);await load();setActive(conv);
   }
 
+  async function joinGroup(group:any){
+    if(!group?.id)return;
+    const {error}=await supabase.from("conversation_members").insert({conversation_id:group.id,user_id:userId,role:"member"});
+    if(error && !error.message.toLowerCase().includes("duplicate")) return alert("پیوستن به گروه ناموفق بود: "+error.message);
+    setQuery("");
+    setGroupResults([]);
+    await load();
+    const joined=convs.find(c=>c.id===group.id)||group;
+    setActive(joined);
+  }
+
   async function createGroup(){
     if(!groupTitle.trim())return;
     const {data:c,error}=await supabase.from("conversations").insert({title:groupTitle.trim(),is_group:true,created_by:userId}).select().single();
@@ -158,7 +177,9 @@ export default function Messenger({userId}:{userId:string}) {
       <div className="brand"><div className="brand-left"><div className="logo">N</div><div><div className="title">Nova</div><div className="sub">پیام‌رسان واقعی</div></div></div><button className="icon-btn" onClick={()=>setShowSettings(true)}><Settings size={17}/></button></div>
       <div className="search"><Search size={16}/><input ref={searchRef} value={query} onChange={e=>setQuery(e.target.value)} placeholder="جست‌وجوی گفتگو..." /></div>
       <div className="sidebar-actions"><button onClick={()=>setNewGroup(true)}><Users size={15}/> گروه جدید</button><button onClick={()=>fileRef.current?.click()}><Plus size={15}/> فایل</button></div>
-      <div className="chats">{query.trim().length>=2&&userResults.map(u=><button className="chat user-result" key={u.id} onClick={()=>openPrivateChat(u)}>
+      <div className="chats">{query.trim().length>=2&&groupResults.map(g=><button className="chat user-result" key={"group-"+g.id} onClick={()=>joinGroup(g)}>
+        <div className="avatar">گ</div><div className="chat-main"><div className="chat-top"><span className="chat-name">{g.title||"گروه بدون نام"}</span></div><div className="preview">پیوستن به گروه</div></div>
+      </button>)}{query.trim().length>=2&&userResults.map(u=><button className="chat user-result" key={u.id} onClick={()=>openPrivateChat(u)}>
         <div className="avatar">@</div><div className="chat-main"><div className="chat-top"><span className="chat-name">@{u.username}</span></div><div className="preview">شروع گفتگوی خصوصی</div></div>
       </button>)}{filtered.map(c=><button className={"chat "+(active?.id===c.id?"active":"")} key={c.id} onClick={()=>setActive(c)}>
         <div className="avatar">{c.is_group?"گ":"ک"}<span className="online"/></div><div className="chat-main"><div className="chat-top"><span className="chat-name">{c.title||"گفتگوی خصوصی"}</span><span className="time">{c.last?new Date(c.last.created_at).toLocaleTimeString("fa-IR",{hour:"2-digit",minute:"2-digit"}):""}</span></div><div className="preview">{c.last?.body||"گفتگوی جدید"}</div></div>
