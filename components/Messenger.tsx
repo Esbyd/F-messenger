@@ -14,7 +14,7 @@ export default function Messenger({userId}:{userId:string}) {
   const [messages,setMessages]=useState<Msg[]>([]); const [text,setText]=useState(""); const [query,setQuery]=useState("");
   const [reply,setReply]=useState<Msg|null>(null); const [editing,setEditing]=useState<Msg|null>(null);
   const [typing,setTyping]=useState(false); const [showSettings,setShowSettings]=useState(false); const [showEmoji,setShowEmoji]=useState(false); const [showHeaderMenu,setShowHeaderMenu]=useState(false); const [notifications,setNotifications]=useState(true); const [notice,setNotice]=useState("");
-  const [profile,setProfile]=useState<any>(null); const [newGroup,setNewGroup]=useState(false); const [groupTitle,setGroupTitle]=useState("");
+  const [profile,setProfile]=useState<any>(null); const [userResults,setUserResults]=useState<any[]>([]); const [newGroup,setNewGroup]=useState(false); const [groupTitle,setGroupTitle]=useState("");
   const fileRef=useRef<HTMLInputElement>(null); const timer=useRef<any>(null); const searchRef=useRef<HTMLInputElement>(null); const messagesEndRef=useRef<HTMLDivElement>(null);
 
   async function load() {
@@ -31,6 +31,17 @@ export default function Messenger({userId}:{userId:string}) {
   }
   useEffect(()=>{load(); const saved=localStorage.getItem("fm-notifications"); if(saved!==null) setNotifications(saved==="1"); const key=(e:KeyboardEvent)=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();searchRef.current?.focus();} if(e.key==="Escape"){setShowEmoji(false);setShowHeaderMenu(false);setNotice("");}}; window.addEventListener("keydown",key); return()=>window.removeEventListener("keydown",key);},[]);
   useEffect(()=>{if(active) loadMessages(active);},[active?.id]);
+  useEffect(()=>{
+    let cancelled=false;
+    const run=async()=>{
+      const q=query.trim().toLowerCase();
+      if(q.length<2){setUserResults([]);return;}
+      const {data}=await supabase.from("profiles").select("id,username,display_name,avatar_url").ilike("username",`%${q}%`).neq("id",userId).limit(12);
+      if(!cancelled)setUserResults(data||[]);
+    };
+    run();
+    return()=>{cancelled=true;};
+  },[query,userId]);
   useEffect(()=>{messagesEndRef.current?.scrollIntoView({behavior:"smooth"});},[messages.length]);
 
   useEffect(()=>{
@@ -74,6 +85,27 @@ export default function Messenger({userId}:{userId:string}) {
       }
     }catch(e){ alert("آپلود ناموفق بود."); }
   }
+  async function openPrivateChat(target:any){
+    if(!target?.id||target.id===userId)return;
+    const {data:mine}=await supabase.from("conversation_members").select("conversation_id").eq("user_id",userId);
+    const {data:theirs}=await supabase.from("conversation_members").select("conversation_id").eq("user_id",target.id);
+    const theirIds=new Set((theirs||[]).map((x:any)=>x.conversation_id));
+    const sharedIds=(mine||[]).map((x:any)=>x.conversation_id).filter((id:string)=>theirIds.has(id));
+    let conv:any=null;
+    if(sharedIds.length){
+      const {data}=await supabase.from("conversations").select("id,title,is_group").in("id",sharedIds).eq("is_group",false).limit(1).maybeSingle();
+      conv=data;
+    }
+    if(!conv){
+      const {data,error}=await supabase.from("conversations").insert({title:target.username,is_group:false,created_by:userId}).select().single();
+      if(error)return alert(error.message);
+      const {error:memberError}=await supabase.from("conversation_members").insert([{conversation_id:data.id,user_id:userId,role:"member"},{conversation_id:data.id,user_id:target.id,role:"member"}]);
+      if(memberError){await supabase.from("conversations").delete().eq("id",data.id);return alert(memberError.message);}
+      conv=data;
+    }
+    setQuery("");setUserResults([]);await load();setActive(conv);
+  }
+
   async function createGroup(){
     if(!groupTitle.trim())return;
     const {data:c,error}=await supabase.from("conversations").insert({title:groupTitle.trim(),is_group:true,created_by:userId}).select().single();
@@ -93,7 +125,9 @@ export default function Messenger({userId}:{userId:string}) {
       <div className="brand"><div className="brand-left"><div className="logo">N</div><div><div className="title">Nova</div><div className="sub">پیام‌رسان واقعی</div></div></div><button className="icon-btn" onClick={()=>setShowSettings(true)}><Settings size={17}/></button></div>
       <div className="search"><Search size={16}/><input ref={searchRef} value={query} onChange={e=>setQuery(e.target.value)} placeholder="جست‌وجوی گفتگو..." /></div>
       <div className="sidebar-actions"><button onClick={()=>setNewGroup(true)}><Users size={15}/> گروه جدید</button><button onClick={()=>fileRef.current?.click()}><Plus size={15}/> فایل</button></div>
-      <div className="chats">{filtered.map(c=><button className={"chat "+(active?.id===c.id?"active":"")} key={c.id} onClick={()=>setActive(c)}>
+      <div className="chats">{query.trim().length>=2&&userResults.map(u=><button className="chat user-result" key={u.id} onClick={()=>openPrivateChat(u)}>
+        <div className="avatar">@</div><div className="chat-main"><div className="chat-top"><span className="chat-name">@{u.username}</span></div><div className="preview">شروع گفتگوی خصوصی</div></div>
+      </button>)}{filtered.map(c=><button className={"chat "+(active?.id===c.id?"active":"")} key={c.id} onClick={()=>setActive(c)}>
         <div className="avatar">{c.is_group?"گ":"ک"}<span className="online"/></div><div className="chat-main"><div className="chat-top"><span className="chat-name">{c.title||"گفتگوی خصوصی"}</span><span className="time">{c.last?new Date(c.last.created_at).toLocaleTimeString("fa-IR",{hour:"2-digit",minute:"2-digit"}):""}</span></div><div className="preview">{c.last?.body||"گفتگوی جدید"}</div></div>
       </button>)}</div>
       <div className="profile"><div className="avatar">{(profile?.display_name||"ن").slice(0,1)}</div><div className="chat-main"><div className="chat-name">{profile?.display_name||"کاربر"}</div><div className="preview">{profile?.username?`@${profile.username}`:"آنلاین"}</div></div><button className="icon-btn" onClick={logout}><LogOut size={16}/></button></div>
