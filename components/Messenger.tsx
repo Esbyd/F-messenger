@@ -19,10 +19,49 @@ export default function Messenger({userId}:{userId:string}) {
 
   async function load() {
     const {data:p}=await supabase.from("profiles").select("*").eq("id",userId).single(); setProfile(p);
-    const {data:m}=await supabase.from("conversation_members").select("conversation_id,conversations(id,title,is_group)").eq("user_id",userId);
-    const ids=(m||[]).map((x:any)=>x.conversations).filter(Boolean);
-    const enriched=await Promise.all(ids.map(async (c:any)=>{const {data:last}=await supabase.from("messages").select("*").eq("conversation_id",c.id).is("deleted_at",null).order("created_at",{ascending:false}).limit(1).maybeSingle(); return {...c,last};}));
-    setConvs(enriched); if(!active&&enriched[0]) setActive(enriched[0]);
+
+    // Load memberships first, then fetch conversations directly.
+    // This avoids nested-relation/RLS issues that can make groups disappear from search.
+    const {data:memberships,error:membershipError}=await supabase
+      .from("conversation_members")
+      .select("conversation_id")
+      .eq("user_id",userId);
+
+    if(membershipError){
+      console.error("conversation membership load failed",membershipError);
+      setConvs([]);
+      return;
+    }
+
+    const ids=(memberships||[]).map((x:any)=>x.conversation_id).filter(Boolean);
+    if(!ids.length){setConvs([]);return;}
+
+    const {data:conversationRows,error:conversationError}=await supabase
+      .from("conversations")
+      .select("id,title,is_group,created_at")
+      .in("id",ids);
+
+    if(conversationError){
+      console.error("conversation load failed",conversationError);
+      setConvs([]);
+      return;
+    }
+
+    const enriched=await Promise.all((conversationRows||[]).map(async (c:any)=>{
+      const {data:last}=await supabase
+        .from("messages")
+        .select("*")
+        .eq("conversation_id",c.id)
+        .is("deleted_at",null)
+        .order("created_at",{ascending:false})
+        .limit(1)
+        .maybeSingle();
+      return {...c,last};
+    }));
+
+    enriched.sort((a:any,b:any)=>new Date(b.last?.created_at||b.created_at||0).getTime()-new Date(a.last?.created_at||a.created_at||0).getTime());
+    setConvs(enriched);
+    if(!active&&enriched[0]) setActive(enriched[0]);
   }
   async function loadMessages(c:Conv) {
     const {data}=await supabase.from("messages").select("*").eq("conversation_id",c.id).order("created_at");
