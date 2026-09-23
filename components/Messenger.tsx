@@ -87,22 +87,10 @@ export default function Messenger({userId}:{userId:string}) {
   }
   async function openPrivateChat(target:any){
     if(!target?.id||target.id===userId)return;
-    const {data:mine}=await supabase.from("conversation_members").select("conversation_id").eq("user_id",userId);
-    const {data:theirs}=await supabase.from("conversation_members").select("conversation_id").eq("user_id",target.id);
-    const theirIds=new Set((theirs||[]).map((x:any)=>x.conversation_id));
-    const sharedIds=(mine||[]).map((x:any)=>x.conversation_id).filter((id:string)=>theirIds.has(id));
-    let conv:any=null;
-    if(sharedIds.length){
-      const {data}=await supabase.from("conversations").select("id,title,is_group").in("id",sharedIds).eq("is_group",false).limit(1).maybeSingle();
-      conv=data;
-    }
-    if(!conv){
-      const {data,error}=await supabase.from("conversations").insert({title:target.username,is_group:false,created_by:userId}).select().single();
-      if(error)return alert(error.message);
-      const {error:memberError}=await supabase.from("conversation_members").insert([{conversation_id:data.id,user_id:userId,role:"member"},{conversation_id:data.id,user_id:target.id,role:"member"}]);
-      if(memberError){await supabase.from("conversations").delete().eq("id",data.id);return alert(memberError.message);}
-      conv=data;
-    }
+    const {data:conversationId,error}=await supabase.rpc("create_private_conversation",{target_user_id:target.id});
+    if(error)return alert("ساخت گفتگوی خصوصی ناموفق بود: "+error.message);
+    const {data:conv,error:loadError}=await supabase.from("conversations").select("id,title,is_group").eq("id",conversationId).single();
+    if(loadError||!conv)return alert("گفتگوی خصوصی ساخته شد اما بارگذاری آن ناموفق بود.");
     setQuery("");setUserResults([]);await load();setActive(conv);
   }
 
