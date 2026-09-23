@@ -62,14 +62,16 @@ as $$ select exists(select 1 from public.conversation_members where conversation
 create policy "profile_select_auth" on public.profiles for select to authenticated using (true);
 create policy "profile_update_self" on public.profiles for update to authenticated using(id=auth.uid()) with check(id=auth.uid());
 
-create policy "conversation_member_select" on public.conversations for select to authenticated using(public.is_member(id));
+drop policy if exists "conversation_member_select" on public.conversations;
+create policy "conversation_member_select" on public.conversations for select to authenticated using(public.is_member(id) or created_by=auth.uid());
 create policy "conversation_create" on public.conversations for insert to authenticated with check(created_by=auth.uid());
 
 create policy "membership_select" on public.conversation_members for select to authenticated using(public.is_member(conversation_id));
 create policy "membership_insert_self" on public.conversation_members for insert to authenticated with check(user_id=auth.uid() and public.is_member(conversation_id,auth.uid()) or user_id=auth.uid());
 
 create policy "message_select_member" on public.messages for select to authenticated using(public.is_member(conversation_id));
-create policy "message_insert_member" on public.messages for insert to authenticated with check(sender_id=auth.uid() and public.is_member(conversation_id));
+drop policy if exists "message_insert_member" on public.messages;
+create policy "message_insert_member" on public.messages for insert to authenticated with check(sender_id=auth.uid() and public.is_member(conversation_id,auth.uid()));
 create policy "message_update_sender" on public.messages for update to authenticated using(sender_id=auth.uid()) with check(sender_id=auth.uid());
 create policy "message_delete_sender" on public.messages for delete to authenticated using(sender_id=auth.uid());
 
@@ -80,14 +82,13 @@ create policy "receipt_update_self" on public.message_receipts for update to aut
 create or replace function public.handle_new_user()
 returns trigger language plpgsql security definer set search_path=public as $$
 begin
- insert into public.profiles(id,display_name) values(new.id,coalesce(new.raw_user_meta_data->>'name','کاربر')) on conflict(id) do nothing;
+ insert into public.profiles(id,display_name,username) values(new.id,coalesce(new.raw_user_meta_data->>'name','کاربر'),nullif(new.raw_user_meta_data->>'username','')) on conflict(id) do nothing;
  return new;
 end; $$;
 
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created after insert on auth.users for each row execute procedure public.handle_new_user();
 
--- Storage bucket. If your Supabase project disallows this insert, create a private bucket named chat-files in Storage UI.
 insert into storage.buckets(id,name,public) values('chat-files','chat-files',true) on conflict(id) do nothing;
 
 create policy "chat_files_insert_own" on storage.objects for insert to authenticated
@@ -97,4 +98,14 @@ using(bucket_id='chat-files');
 create policy "chat_files_delete_own" on storage.objects for delete to authenticated
 using(bucket_id='chat-files' and owner_id=auth.uid()::text);
 
--- Realtime: enable these tables from Supabase Database > Replication if not already enabled.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'messages'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.messages;
+  END IF;
+END $$;
+
+ALTER TABLE public.messages REPLICA IDENTITY FULL;
