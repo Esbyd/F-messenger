@@ -1,57 +1,52 @@
 "use client";
 import { FormEvent, useState } from "react";
+import { Mail, Lock, UserRound, Zap, Chrome } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import { Mail, Lock, UserRound, Zap } from "lucide-react";
+
+const LOCAL_DOMAIN = "@f-messenger.local";
+function normalizeUsername(v: string) { return v.trim().toLowerCase().replace(/[^a-z0-9_\-.]/g, ""); }
+function usernameEmail(username: string) { return `${normalizeUsername(username)}${LOCAL_DOMAIN}`; }
 
 export default function AuthPage() {
   const supabase = createClient();
-  const [mode, setMode] = useState<"login"|"register">("login");
-  const [email,setEmail]=useState(""); const [password,setPassword]=useState(""); const [name,setName]=useState("");
+  const [mode,setMode]=useState<"login"|"register">("login");
+  const [loginKind,setLoginKind]=useState<"username"|"email">("username");
+  const [username,setUsername]=useState(""); const [email,setEmail]=useState(""); const [password,setPassword]=useState("");
   const [status,setStatus]=useState(""); const [loading,setLoading]=useState(false);
 
-  async function signInWithGoogle() {
+  async function signInWithGoogle(){
     setLoading(true); setStatus("");
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: window.location.origin },
-    });
-    if (error) {
-      setLoading(false);
-      setStatus(error.message);
-    }
+    const {error}=await supabase.auth.signInWithOAuth({provider:"google",options:{redirectTo:window.location.origin}});
+    if(error){setLoading(false);setStatus(error.message);}
   }
 
-  async function submit(e: FormEvent) {
+  async function submit(e:FormEvent){
     e.preventDefault(); setLoading(true); setStatus("");
-    const result = mode === "login"
-      ? await supabase.auth.signInWithPassword({email,password})
-      : await supabase.auth.signUp({email,password,options:{data:{name}}});
-    setLoading(false);
-    if (result.error) return setStatus(result.error.message);
-    setStatus(mode==="login" ? "ورود موفق بود." : "ثبت‌نام انجام شد؛ اگر تأیید ایمیل فعال است، ایمیل خود را بررسی کنید.");
-    if (mode==="login") location.href="/";
+    if(mode==="register"){
+      const u=normalizeUsername(username);
+      if(u.length<3){setLoading(false);return setStatus("نام کاربری باید حداقل ۳ کاراکتر باشد.");}
+      const {data,error}=await supabase.auth.signUp({email:usernameEmail(u),password,options:{data:{name:u,username:u}}});
+      if(error){setLoading(false);return setStatus(error.message);}
+      if(data.user) await supabase.from("profiles").update({username:u,display_name:u}).eq("id",data.user.id);
+      setLoading(false); setStatus("حساب ساخته شد. اکنون می‌توانید وارد شوید."); setMode("login"); setLoginKind("username"); setPassword("");
+      return;
+    }
+    const loginEmail=loginKind==="username"?usernameEmail(username):email.trim();
+    const {error}=await supabase.auth.signInWithPassword({email:loginEmail,password});
+    setLoading(false); if(error)return setStatus(error.message); location.href="/";
   }
 
-  return <main className="auth-page" dir="rtl">
-    <div className="auth-card">
-      <div className="auth-logo"><Zap size={24}/></div>
-      <h1>Nova</h1><p>پیام‌رسان سریع و خصوصی</p>
-      <div className="auth-tabs"><button className={mode==="login"?"active":""} onClick={()=>setMode("login")}>ورود</button><button className={mode==="register"?"active":""} onClick={()=>setMode("register")}>ثبت‌نام</button></div>
-      <form onSubmit={submit}>
-        {mode==="register" && <label><UserRound size={16}/> نام نمایشی<input value={name} onChange={e=>setName(e.target.value)} required/></label>}
-        <label><Mail size={16}/> ایمیل<input type="email" value={email} onChange={e=>setEmail(e.target.value)} required/></label>
-        <label><Lock size={16}/> رمز عبور<input type="password" value={password} onChange={e=>setPassword(e.target.value)} minLength={6} required/></label>
-        <button className="primary" disabled={loading}>{loading?"در حال انجام...":mode==="login"?"ورود":"ساخت حساب"}</button>
-      </form>
-      <div style={{display:"flex",alignItems:"center",gap:8,margin:"16px 0",color:"#888",fontSize:12}}>
-        <span style={{flex:1,height:1,background:"#e5e5e5"}} />
-        <span>یا</span>
-        <span style={{flex:1,height:1,background:"#e5e5e5"}} />
-      </div>
-      <button type="button" className="primary" style={{background:"#fff",color:"#222",border:"1px solid #ddd"}} onClick={signInWithGoogle} disabled={loading}>
-        {loading ? "در حال اتصال..." : "ادامه با Google"}
-      </button>
-      {status && <div className="auth-status">{status}</div>}
-    </div>
-  </main>;
+  return <main className="auth-page" dir="rtl"><div className="auth-card">
+    <div className="auth-logo"><Zap size={24}/></div><h1>F-messenger</h1><p>پیام‌رسان سریع و خصوصی</p>
+    <div className="auth-tabs"><button className={mode==="login"?"active":""} onClick={()=>setMode("login")}>ورود</button><button className={mode==="register"?"active":""} onClick={()=>setMode("register")}>ثبت‌نام</button></div>
+    {mode==="login"&&<div className="login-kind"><button className={loginKind==="username"?"active":""} onClick={()=>setLoginKind("username")}>نام کاربری</button><button className={loginKind==="email"?"active":""} onClick={()=>setLoginKind("email")}>ایمیل</button></div>}
+    <form onSubmit={submit}>
+      {mode==="register" ? <label><UserRound size={16}/> نام کاربری<input value={username} onChange={e=>setUsername(e.target.value)} placeholder="مثلاً emad_123" autoCapitalize="none" required/></label> : loginKind==="username" ? <label><UserRound size={16}/> نام کاربری<input value={username} onChange={e=>setUsername(e.target.value)} placeholder="نام کاربری" autoCapitalize="none" required/></label> : <label><Mail size={16}/> ایمیل<input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com" required/></label>}
+      <label><Lock size={16}/> رمز عبور<input type="password" value={password} onChange={e=>setPassword(e.target.value)} minLength={6} required/></label>
+      <button className="primary" disabled={loading}>{loading?"در حال انجام...":mode==="login"?"ورود":"ساخت حساب"}</button>
+    </form>
+    <div className="or"><span/><b>یا</b><span/></div>
+    <button type="button" className="google-btn" onClick={signInWithGoogle} disabled={loading}><Chrome size={18}/> ورود با Google</button>
+    {status&&<div className="auth-status">{status}</div>}
+  </div></main>;
 }
