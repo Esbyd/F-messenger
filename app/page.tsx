@@ -14,7 +14,8 @@ export default function Home() {
   useEffect(() => {
     let mounted = true;
 
-    supabase.auth.getUser().then(async ({ data }) => {
+    const init = async () => {
+      const { data } = await supabase.auth.getUser();
       if (!mounted) return;
       const u = data.user ?? null;
       if (u) {
@@ -32,7 +33,9 @@ export default function Home() {
       }
       setUser(u);
       setLoading(false);
-    });
+    };
+
+    init();
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!mounted) return;
