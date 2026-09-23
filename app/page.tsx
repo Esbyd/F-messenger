@@ -14,7 +14,7 @@ export default function Home() {
   useEffect(() => {
     let mounted = true;
 
-    supabase.auth.getUser().then(({ data }) => {
+    supabase.auth.getUser().then(async ({ data }) => {
       if (!mounted) return;
       const u = data.user ?? null;
       if (u) {
