@@ -47,8 +47,17 @@ export default function Messenger({userId}:{userId:string}) {
 
   async function send() {
     const body=text.trim(); if(!active||!body)return;
-    if(editing){await supabase.from("messages").update({body,edited_at:new Date().toISOString()}).eq("id",editing.id).eq("sender_id",userId);setEditing(null);}
-    else {await supabase.from("messages").insert({conversation_id:active.id,sender_id:userId,body,reply_to:reply?.id||null});}
+    if(editing){
+      const {data,error}=await supabase.from("messages").update({body,edited_at:new Date().toISOString()}).eq("id",editing.id).eq("sender_id",userId).select().single();
+      if(error)return alert(error.message);
+      if(data)setMessages(x=>x.map(m=>m.id===data.id?data as Msg:m));
+      setEditing(null);
+    }
+    else {
+      const {data,error}=await supabase.from("messages").insert({conversation_id:active.id,sender_id:userId,body,reply_to:reply?.id||null}).select().single();
+      if(error)return alert(error.message);
+      if(data)setMessages(x=>x.some(m=>m.id===data.id)?x:[...x,data as Msg]);
+    }
     setText("");setReply(null);broadcastTyping(false);
   }
   async function remove(m:Msg){await supabase.from("messages").update({deleted_at:new Date().toISOString(),body:"این پیام حذف شد."}).eq("id",m.id).eq("sender_id",userId);}
