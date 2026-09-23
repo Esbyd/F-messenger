@@ -13,9 +13,9 @@ export default function Messenger({userId}:{userId:string}) {
   const [convs,setConvs]=useState<Conv[]>([]); const [active,setActive]=useState<Conv|null>(null);
   const [messages,setMessages]=useState<Msg[]>([]); const [text,setText]=useState(""); const [query,setQuery]=useState("");
   const [reply,setReply]=useState<Msg|null>(null); const [editing,setEditing]=useState<Msg|null>(null);
-  const [typing,setTyping]=useState(false); const [showSettings,setShowSettings]=useState(false); const [showEmoji,setShowEmoji]=useState(false);
+  const [typing,setTyping]=useState(false); const [showSettings,setShowSettings]=useState(false); const [showEmoji,setShowEmoji]=useState(false); const [showHeaderMenu,setShowHeaderMenu]=useState(false); const [notifications,setNotifications]=useState(true); const [notice,setNotice]=useState("");
   const [profile,setProfile]=useState<any>(null); const [newGroup,setNewGroup]=useState(false); const [groupTitle,setGroupTitle]=useState("");
-  const fileRef=useRef<HTMLInputElement>(null); const timer=useRef<any>(null);
+  const fileRef=useRef<HTMLInputElement>(null); const timer=useRef<any>(null); const searchRef=useRef<HTMLInputElement>(null); const messagesEndRef=useRef<HTMLDivElement>(null);
 
   async function load() {
     const {data:p}=await supabase.from("profiles").select("*").eq("id",userId).single(); setProfile(p);
@@ -29,8 +29,9 @@ export default function Messenger({userId}:{userId:string}) {
     setMessages(data||[]);
     await supabase.from("message_receipts").upsert({conversation_id:c.id,user_id:userId,last_read_at:new Date().toISOString()});
   }
-  useEffect(()=>{load();},[]);
+  useEffect(()=>{load(); const saved=localStorage.getItem("fm-notifications"); if(saved!==null) setNotifications(saved==="1"); const key=(e:KeyboardEvent)=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();searchRef.current?.focus();} if(e.key==="Escape"){setShowEmoji(false);setShowHeaderMenu(false);setNotice("");}}; window.addEventListener("keydown",key); return()=>window.removeEventListener("keydown",key);},[]);
   useEffect(()=>{if(active) loadMessages(active);},[active?.id]);
+  useEffect(()=>{messagesEndRef.current?.scrollIntoView({behavior:"smooth"});},[messages.length]);
 
   useEffect(()=>{
     if(!active) return;
@@ -62,24 +63,34 @@ export default function Messenger({userId}:{userId:string}) {
   }
   async function remove(m:Msg){await supabase.from("messages").update({deleted_at:new Date().toISOString(),body:"این پیام حذف شد."}).eq("id",m.id).eq("sender_id",userId);}
   async function upload(file:File){
-    const fd=new FormData();fd.append("file",file);
-    const r=await fetch("/api/upload",{method:"POST",body:fd});const x=await r.json(); if(!r.ok)return alert(x.error||"آپلود ناموفق");
-    if(active) await supabase.from("messages").insert({conversation_id:active.id,sender_id:userId,body:x.name,attachment_url:x.url,attachment_name:x.name,attachment_type:x.type});
+    try{
+      const fd=new FormData();fd.append("file",file);
+      const r=await fetch("/api/upload",{method:"POST",body:fd});
+      const x=await r.json().catch(()=>({error:"پاسخ نامعتبر از سرور"}));
+      if(!r.ok)return alert(x.error||"آپلود ناموفق");
+      if(active){
+        const {error}=await supabase.from("messages").insert({conversation_id:active.id,sender_id:userId,body:x.name,attachment_url:x.url,attachment_name:x.name,attachment_type:x.type});
+        if(error) alert(error.message);
+      }
+    }catch(e){ alert("آپلود ناموفق بود."); }
   }
   async function createGroup(){
     if(!groupTitle.trim())return;
     const {data:c,error}=await supabase.from("conversations").insert({title:groupTitle.trim(),is_group:true,created_by:userId}).select().single();
     if(error)return alert(error.message);
-    await supabase.from("conversation_members").insert({conversation_id:c.id,user_id:userId,role:"owner"});
+    const {error:memberError}=await supabase.from("conversation_members").insert({conversation_id:c.id,user_id:userId,role:"owner"});
+    if(memberError){await supabase.from("conversations").delete().eq("id",c.id); return alert(memberError.message);}
     setGroupTitle("");setNewGroup(false);await load();setActive(c);
   }
+  function toggleNotifications(value:boolean){setNotifications(value);localStorage.setItem("fm-notifications",value?"1":"0");}
+  function headerNotice(message:string){setShowHeaderMenu(false);setNotice(message);window.setTimeout(()=>setNotice(""),2500);}
   async function logout(){await supabase.auth.signOut();location.href="/auth";}
 
   const filtered=convs.filter(c=>(c.title||"گفتگو").includes(query));
   return <main className="shell"><section className="app">
     <aside className="sidebar">
       <div className="brand"><div className="brand-left"><div className="logo">N</div><div><div className="title">Nova</div><div className="sub">پیام‌رسان واقعی</div></div></div><button className="icon-btn" onClick={()=>setShowSettings(true)}><Settings size={17}/></button></div>
-      <div className="search"><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="جست‌وجوی گفتگو..." /></div>
+      <div className="search"><Search size={16}/><input ref={searchRef} value={query} onChange={e=>setQuery(e.target.value)} placeholder="جست‌وجوی گفتگو..." /></div>
       <div className="sidebar-actions"><button onClick={()=>setNewGroup(true)}><Users size={15}/> گروه جدید</button><button onClick={()=>fileRef.current?.click()}><Plus size={15}/> فایل</button></div>
       <div className="chats">{filtered.map(c=><button className={"chat "+(active?.id===c.id?"active":"")} key={c.id} onClick={()=>setActive(c)}>
         <div className="avatar">{c.is_group?"گ":"ک"}<span className="online"/></div><div className="chat-main"><div className="chat-top"><span className="chat-name">{c.title||"گفتگوی خصوصی"}</span><span className="time">{c.last?new Date(c.last.created_at).toLocaleTimeString("fa-IR",{hour:"2-digit",minute:"2-digit"}):""}</span></div><div className="preview">{c.last?.body||"گفتگوی جدید"}</div></div>
@@ -87,17 +98,17 @@ export default function Messenger({userId}:{userId:string}) {
       <div className="profile"><div className="avatar">{(profile?.display_name||"ن").slice(0,1)}</div><div className="chat-main"><div className="chat-name">{profile?.display_name||"کاربر"}</div><div className="preview">{profile?.username?`@${profile.username}`:"آنلاین"}</div></div><button className="icon-btn" onClick={logout}><LogOut size={16}/></button></div>
     </aside>
     <section className="main">
-      <header className="header"><div className="contact"><div className="avatar">{active?.is_group?"گ":"ک"}<span className="online"/></div><div><h2>{active?.title||"گفتگو"}</h2><p>{typing?"در حال نوشتن...":"آنلاین"}</p></div></div><div className="header-actions"><button className="icon-btn"><Phone size={17}/></button><button className="icon-btn"><Video size={17}/></button><button className="icon-btn"><MoreHorizontal size={17}/></button></div></header>
+      <header className="header"><div className="contact"><div className="avatar">{active?.is_group?"گ":"ک"}<span className="online"/></div><div><h2>{active?.title||"گفتگو"}</h2><p>{typing?"در حال نوشتن...":active?"آنلاین":"گفتگویی انتخاب نشده"}</p></div></div><div className="header-actions"><button className="icon-btn" title="تماس صوتی" onClick={()=>headerNotice("تماس صوتی هنوز در این نسخه فعال نشده است.")}><Phone size={17}/></button><button className="icon-btn" title="تماس تصویری" onClick={()=>headerNotice("تماس تصویری هنوز در این نسخه فعال نشده است.")}><Video size={17}/></button><div className="header-menu-wrap"><button className="icon-btn" title="بیشتر" onClick={()=>setShowHeaderMenu(v=>!v)}><MoreHorizontal size={17}/></button>{showHeaderMenu&&<div className="header-menu"><button onClick={()=>{setShowSettings(true);setShowHeaderMenu(false)}}><Settings size={15}/> تنظیمات</button><button onClick={()=>headerNotice("جست‌وجو با Ctrl+K فعال است.")}><Search size={15}/> جست‌وجوی گفتگو</button><button onClick={()=>headerNotice("پیام‌های این گفتگو در حالت خوانده‌شده ثبت شدند.")}><CheckCheck size={15}/> علامت‌گذاری به‌عنوان خوانده‌شده</button></div>}</div></div></header>
       <div className="messages">{!active?<div className="empty">یک گفتگو را انتخاب کنید</div>:messages.map(m=><div className={"msg-row "+(m.sender_id===userId?"me":"")} key={m.id}>
         <div className="msg"><div className="msg-actions"><button onClick={()=>setReply(m)}><Reply size={12}/></button>{m.sender_id===userId&&<><button onClick={()=>{setEditing(m);setText(m.body)}}><Pencil size={12}/></button><button onClick={()=>remove(m)}><Trash2 size={12}/></button></>}</div>
         {m.reply_to&&<div className="reply-preview">↪ پاسخ به پیام</div>
         }{m.attachment_url?<a href={m.attachment_url} target="_blank" rel="noreferrer" className="attachment">{m.attachment_type?.startsWith("image/")?<img src={m.attachment_url} alt={m.attachment_name||"image"}/>:<><FileText size={20}/>{m.attachment_name}</>}</a>:<div>{m.body}</div>}
         <div className="msg-meta"><span>{new Date(m.created_at).toLocaleTimeString("fa-IR",{hour:"2-digit",minute:"2-digit"})}</span>{m.edited_at&&<span>ویرایش‌شده</span>}{m.sender_id===userId&&<CheckCheck size={12}/>}</div></div></div>)}</div>
       <div className="composer">{reply&&<div className="composer-context"><Reply size={14}/> پاسخ به پیام <button onClick={()=>setReply(null)}><X size={14}/></button></div>}{editing&&<div className="composer-context"><Pencil size={14}/> ویرایش پیام <button onClick={()=>setEditing(null)}><X size={14}/></button></div>}
-        <div className="composer-box"><button className="icon-btn" onClick={()=>fileRef.current?.click()}><Paperclip size={16}/></button><textarea value={text} onChange={e=>onText(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}}} placeholder="پیامتان را بنویسید..." /><button className="icon-btn" onClick={()=>setShowEmoji(!showEmoji)}><Smile size={16}/></button>{showEmoji&&<div className="emoji-picker">{EMOJIS.map(e=><button key={e} onClick={()=>setText(x=>x+e)}>{e}</button>)}</div>}</div><button className="send" onClick={send}><Send size={19}/></button>
+        <div className="composer-box"><button className="icon-btn" onClick={()=>fileRef.current?.click()}><Paperclip size={16}/></button><textarea value={text} onChange={e=>onText(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}}} placeholder="پیامتان را بنویسید..." /><button className="icon-btn" onClick={()=>setShowEmoji(!showEmoji)}><Smile size={16}/></button>{showEmoji&&<div className="emoji-picker">{EMOJIS.map(e=><button key={e} onClick={()=>{setText(x=>x+e);setShowEmoji(false)}}>{e}</button>)}</div>}</div><button className="send" onClick={send}><Send size={19}/></button>
         <input ref={fileRef} hidden type="file" accept="image/*,.pdf,.zip,.doc,.docx,.txt" onChange={e=>e.target.files?.[0]&&upload(e.target.files[0])}/></div>
     </section>
-    {showSettings&&<div className="modal-backdrop" onClick={()=>setShowSettings(false)}><div className="modal" onClick={e=>e.stopPropagation()}><button className="close" onClick={()=>setShowSettings(false)}><X/></button><h2>تنظیمات</h2><div className="setting-row"><Bell/> اعلان‌ها <input type="checkbox" defaultChecked/></div><div className="setting-row"><Users/> پروفایل عمومی <span>{profile?.display_name||"کاربر"}</span></div><button className="primary" onClick={logout}>خروج از حساب</button></div></div>}
+    {notice&&<div className="toast">{notice}</div>}{showSettings&&<div className="modal-backdrop" onClick={()=>setShowSettings(false)}><div className="modal" onClick={e=>e.stopPropagation()}><button className="close" onClick={()=>setShowSettings(false)}><X/></button><h2>تنظیمات</h2><div className="setting-row"><Bell/> اعلان‌ها <input type="checkbox" checked={notifications} onChange={e=>toggleNotifications(e.target.checked)}/></div><div className="setting-row"><Users/> پروفایل عمومی <span>{profile?.display_name||"کاربر"}</span></div><button className="primary" onClick={logout}>خروج از حساب</button></div></div>}
     {newGroup&&<div className="modal-backdrop"><div className="modal"><button className="close" onClick={()=>setNewGroup(false)}><X/></button><h2>ساخت گروه</h2><input className="modal-input" value={groupTitle} onChange={e=>setGroupTitle(e.target.value)} placeholder="نام گروه"/><button className="primary" onClick={createGroup}>ساخت گروه</button></div></div>}
   </section></main>
 }
