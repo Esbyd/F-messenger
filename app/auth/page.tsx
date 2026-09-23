@@ -9,6 +9,18 @@ export default function AuthPage() {
   const [email,setEmail]=useState(""); const [password,setPassword]=useState(""); const [name,setName]=useState("");
   const [status,setStatus]=useState(""); const [loading,setLoading]=useState(false);
 
+  async function signInWithGoogle() {
+    setLoading(true); setStatus("");
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: window.location.origin },
+    });
+    if (error) {
+      setLoading(false);
+      setStatus(error.message);
+    }
+  }
+
   async function submit(e: FormEvent) {
     e.preventDefault(); setLoading(true); setStatus("");
     const result = mode === "login"
@@ -31,6 +43,14 @@ export default function AuthPage() {
         <label><Lock size={16}/> رمز عبور<input type="password" value={password} onChange={e=>setPassword(e.target.value)} minLength={6} required/></label>
         <button className="primary" disabled={loading}>{loading?"در حال انجام...":mode==="login"?"ورود":"ساخت حساب"}</button>
       </form>
+      <div style={{display:"flex",alignItems:"center",gap:8,margin:"16px 0",color:"#888",fontSize:12}}>
+        <span style={{flex:1,height:1,background:"#e5e5e5"}} />
+        <span>یا</span>
+        <span style={{flex:1,height:1,background:"#e5e5e5"}} />
+      </div>
+      <button type="button" className="primary" style={{background:"#fff",color:"#222",border:"1px solid #ddd"}} onClick={signInWithGoogle} disabled={loading}>
+        {loading ? "در حال اتصال..." : "ادامه با Google"}
+      </button>
       {status && <div className="auth-status">{status}</div>}
     </div>
   </main>;
