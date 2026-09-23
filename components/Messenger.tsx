@@ -34,9 +34,9 @@ export default function Messenger({userId}:{userId:string}) {
   useEffect(()=>{
     let cancelled=false;
     const run=async()=>{
-      const q=query.trim().toLowerCase();
+      const q=query.trim();
       if(q.length<2){setUserResults([]);return;}
-      const {data}=await supabase.from("profiles").select("id,username,display_name,avatar_url").ilike("username",`%${q}%`).neq("id",userId).limit(12);
+      const {data}=await supabase.from("profiles").select("id,username,display_name,avatar_url").neq("id",userId).or(`username.ilike.%${q}%,display_name.ilike.%${q}%`).limit(12);
       if(!cancelled)setUserResults(data||[]);
     };
     run();
@@ -107,7 +107,13 @@ export default function Messenger({userId}:{userId:string}) {
   function headerNotice(message:string){setShowHeaderMenu(false);setNotice(message);window.setTimeout(()=>setNotice(""),2500);}
   async function logout(){await supabase.auth.signOut();location.href="/auth";}
 
-  const filtered=convs.filter(c=>(c.title||"گفتگو").includes(query));
+  const normalizedQuery=query.trim().toLocaleLowerCase();
+  const filtered=convs.filter(c=>{
+    if(!normalizedQuery)return true;
+    const title=(c.title||"گفتگوی خصوصی").toLocaleLowerCase();
+    const lastBody=(c.last?.body||"").toLocaleLowerCase();
+    return title.includes(normalizedQuery)||lastBody.includes(normalizedQuery);
+  });
   return <main className="shell"><section className="app">
     <aside className="sidebar">
       <div className="brand"><div className="brand-left"><div className="logo">N</div><div><div className="title">Nova</div><div className="sub">پیام‌رسان واقعی</div></div></div><button className="icon-btn" onClick={()=>setShowSettings(true)}><Settings size={17}/></button></div>
