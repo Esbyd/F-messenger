@@ -16,7 +16,21 @@ export default function Home() {
 
     supabase.auth.getUser().then(({ data }) => {
       if (!mounted) return;
-      setUser(data.user ?? null);
+      const u = data.user ?? null;
+      if (u) {
+        const { data: profile } = await supabase.from("profiles").select("username,display_name").eq("id",u.id).maybeSingle();
+        if (!profile?.username) {
+          const base = (u.user_metadata?.user_name || u.user_metadata?.preferred_username || u.email?.split("@")[0] || "user").toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0,24) || "user";
+          const { data: taken } = await supabase.from("profiles").select("username").ilike("username",`${base}%`).limit(50);
+          const used = new Set((taken||[]).map((x:any)=>x.username));
+          let candidate = base, n = 1;
+          while (used.has(candidate)) candidate = `${base}${++n}`;
+          await supabase.from("profiles").update({username:candidate,display_name:candidate}).eq("id",u.id);
+        } else if (profile.display_name !== profile.username) {
+          await supabase.from("profiles").update({display_name:profile.username}).eq("id",u.id);
+        }
+      }
+      setUser(u);
       setLoading(false);
     });
 
