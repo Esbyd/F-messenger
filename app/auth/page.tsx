@@ -25,9 +25,17 @@ export default function AuthPage() {
     if(mode==="register"){
       const u=normalizeUsername(username);
       if(u.length<3){setLoading(false);return setStatus("نام کاربری باید حداقل ۳ کاراکتر باشد.");}
+      if(u!==username.trim().toLowerCase()){setUsername(u);}
       const {data,error}=await supabase.auth.signUp({email:usernameEmail(u),password,options:{data:{name:u,username:u}}});
-      if(error){setLoading(false);return setStatus(error.message);}
-      if(data.user) await supabase.from("profiles").update({username:u,display_name:u}).eq("id",data.user.id);
+      if(error){
+        setLoading(false);
+        if(error.message.toLowerCase().includes("already")||error.message.toLowerCase().includes("registered")) return setStatus("این نام کاربری قبلاً انتخاب شده است. نام دیگری انتخاب کنید.");
+        return setStatus(error.message);
+      }
+      if(data.user){
+        const {error:profileError}=await supabase.from("profiles").update({username:u,display_name:u}).eq("id",data.user.id);
+        if(profileError){setLoading(false);return setStatus("ثبت نام انجام نشد: "+profileError.message);}
+      }
       setLoading(false); setStatus("حساب ساخته شد. اکنون می‌توانید وارد شوید."); setMode("login"); setLoginKind("username"); setPassword("");
       return;
     }
