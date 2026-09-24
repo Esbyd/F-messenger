@@ -27,8 +27,6 @@ export default function Home() {
           let candidate = base, n = 1;
           while (used.has(candidate)) candidate = `${base}${++n}`;
           await supabase.from("profiles").update({username:candidate,display_name:candidate}).eq("id",u.id);
-        } else if (profile.display_name !== profile.username) {
-          await supabase.from("profiles").update({display_name:profile.username}).eq("id",u.id);
         }
       }
       setUser(u);

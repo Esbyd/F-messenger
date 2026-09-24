@@ -25,6 +25,8 @@ export default function AuthPage() {
     if(mode==="register"){
       const u=normalizeUsername(username);
       if(u.length<3){setLoading(false);return setStatus("نام کاربری باید حداقل ۳ کاراکتر باشد.");}
+      const {data:free}=await supabase.rpc("username_available",{u});
+      if(free===false){setLoading(false);return setStatus("این نام کاربری قبلاً انتخاب شده است. نام دیگری انتخاب کنید.");}
       if(u!==username.trim().toLowerCase()){setUsername(u);}
       const {data,error}=await supabase.auth.signUp({email:usernameEmail(u),password,options:{data:{name:u,username:u}}});
       if(error){
@@ -39,7 +41,12 @@ export default function AuthPage() {
       setLoading(false); setStatus("حساب ساخته شد. اکنون می‌توانید وارد شوید."); setMode("login"); setLoginKind("username"); setPassword("");
       return;
     }
-    const loginEmail=loginKind==="username"?usernameEmail(username):email.trim();
+    // Usernames can be changed in Settings, so look up the login email instead of guessing it.
+    let loginEmail=email.trim();
+    if(loginKind==="username"){
+      const {data:mail}=await supabase.rpc("email_for_username",{u:normalizeUsername(username)});
+      loginEmail=typeof mail==="string"&&mail?mail:usernameEmail(username);
+    }
     const {error}=await supabase.auth.signInWithPassword({email:loginEmail,password});
     setLoading(false); if(error)return setStatus(error.message); location.href="/";
   }
