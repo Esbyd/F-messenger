@@ -38,6 +38,23 @@ export default function InfoPanel({ supabase, userId, conv, onlineIds, onClose, 
   const isOwner = myRole === "owner";
   const isAdmin = isOwner || myRole === "admin";
 
+  // Invite link (admins only; the code is readable only by admins).
+  const [invite, setInvite] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isAdmin || !conv.is_group) return;
+    supabase.from("group_invites").select("code").eq("conversation_id", conv.id).maybeSingle().then(({ data }) => setInvite(data?.code ?? null));
+  }, [isAdmin, conv.id, conv.is_group, supabase]);
+  async function makeInvite() {
+    const { data, error } = await supabase.rpc("create_invite", { cid: conv.id });
+    if (error) return setMsg(error.message);
+    setInvite(data as string);
+  }
+  async function revokeInvite() {
+    const { error } = await supabase.rpc("revoke_invite", { cid: conv.id });
+    if (error) return setMsg(error.message);
+    setInvite(null);
+  }
+
   // Search users to add (admins only).
   useEffect(() => {
     const q = cleanQuery(addQuery);
@@ -101,6 +118,17 @@ export default function InfoPanel({ supabase, userId, conv, onlineIds, onClose, 
       <input value={addQuery} placeholder="نام کاربری را جست‌وجو کنید" onChange={(e) => setAddQuery(e.target.value)} />
       {addResults.map((p) => <button key={p.id} className="chat" style={{ width: "100%" }} onClick={() => { setAddQuery(""); act("add_group_member", { cid: conv.id, uid: p.id }); }}>
         <Avatar url={p.avatar_url} label={p.display_name || p.username || "؟"} /><div className="chat-main"><div className="chat-name">{p.display_name || p.username}</div><div className="preview">@{p.username} — افزودن</div></div></button>)}
+    </>}
+
+    {isAdmin && <>
+      <label className="field-label">لینک دعوت</label>
+      {invite ? <>
+        <input readOnly dir="ltr" value={`${location.origin}/?join=${invite}`} onFocus={(e) => e.currentTarget.select()} />
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button className="mini-btn" onClick={() => navigator.clipboard?.writeText(`${location.origin}/?join=${invite}`).then(() => setMsg("لینک کپی شد."))}>کپی لینک</button>
+          <button className="mini-btn" onClick={makeInvite}>ساخت لینک جدید</button>
+          <button className="mini-btn" onClick={revokeInvite}>لغو لینک</button>
+        </div></> : <button className="mini-btn" onClick={makeInvite}>ساخت لینک دعوت</button>}
     </>}
 
     <label className="field-label">اعضا</label>

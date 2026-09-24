@@ -12,6 +12,8 @@ export default function Home() {
   const supabase = useMemo(() => createClient(), []);
 
   useEffect(() => {
+    // Remember an invite link (?join=CODE) so it still works after the user logs in.
+    try { const j = new URLSearchParams(window.location.search).get("join"); if (j) localStorage.setItem("fm-join", j); } catch { /* ignore */ }
     let mounted = true;
 
     const init = async () => {

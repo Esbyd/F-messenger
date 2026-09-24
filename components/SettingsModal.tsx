@@ -8,10 +8,11 @@ type Props = {
   supabase: SupabaseClient; userId: string; profile: any;
   notifications: boolean; onToggleNotifications: (v: boolean) => void;
   fontScale: number; onFontScale: (v: number) => void;
+  theme: "dark" | "light" | "system"; onTheme: (t: "dark" | "light" | "system") => void;
   onSaved: () => void; onClose: () => void; onLogout: () => void;
 };
 
-export default function SettingsModal({ supabase, userId, profile, notifications, onToggleNotifications, fontScale, onFontScale, onSaved, onClose, onLogout }: Props) {
+export default function SettingsModal({ supabase, userId, profile, notifications, onToggleNotifications, fontScale, onFontScale, theme, onTheme, onSaved, onClose, onLogout }: Props) {
   const [displayName, setDisplayName] = useState<string>(profile?.display_name || "");
   const [username, setUsername] = useState<string>(profile?.username || "");
   const [bio, setBio] = useState<string>(profile?.bio || "");
@@ -48,6 +49,11 @@ export default function SettingsModal({ supabase, userId, profile, notifications
     setPassword(""); setMsg("رمز عبور تغییر کرد.");
   }
 
+  async function signOutOthers() {
+    const { error } = await supabase.auth.signOut({ scope: "others" });
+    setMsg(error ? error.message : "از همه‌ی دستگاه‌های دیگر خارج شدید.");
+  }
+
   async function deleteAccount() {
     if (window.prompt("این کار غیرقابل بازگشت است و همه‌ی پیام‌های شما حذف می‌شود.\nبرای تأیید کلمه‌ی «حذف» را بنویسید.") !== "حذف") return;
     const { error } = await supabase.rpc("delete_account");
@@ -78,9 +84,13 @@ export default function SettingsModal({ supabase, userId, profile, notifications
     <label className="field-label">اندازه‌ی متن پیام‌ها</label>
     <div className="seg">{[[0.9, "کوچک"], [1, "متوسط"], [1.15, "بزرگ"]].map(([v, l]) => <button key={String(v)} className={fontScale === v ? "on" : ""} onClick={() => onFontScale(v as number)}>{l}</button>)}</div>
 
+    <label className="field-label">پوسته</label>
+    <div className="seg">{([["dark", "تیره"], ["light", "روشن"], ["system", "سیستم"]] as const).map(([v, l]) => <button key={v} className={theme === v ? "on" : ""} onClick={() => onTheme(v)}>{l}</button>)}</div>
+
     <label className="field-label">تغییر رمز عبور</label>
     <input type="password" value={password} placeholder="رمز جدید" onChange={(e) => setPassword(e.target.value)} />
     <button className="mini-btn" onClick={changePassword}>تغییر رمز</button>
+    <button className="mini-btn" style={{ marginTop: 10 }} onClick={signOutOthers}>خروج از سایر دستگاه‌ها</button>
 
     {msg && <div className="auth-status">{msg}</div>}
     <button className="primary" onClick={onLogout}>خروج از حساب</button>

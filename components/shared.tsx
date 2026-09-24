@@ -4,11 +4,13 @@ export type Msg = {
   id: string; conversation_id: string; sender_id: string; body: string; created_at: string;
   edited_at?: string | null; reply_to?: string | null; deleted_at?: string | null;
   attachment_url?: string | null; attachment_name?: string | null; attachment_type?: string | null; attachment_size?: number | null;
+  forwarded_from?: string | null;
 };
+export type Reaction = { message_id: string; conversation_id: string; user_id: string; emoji: string };
 export type Peer = { id: string; username: string | null; display_name: string | null; avatar_url?: string | null; bio?: string | null };
 export type Conv = {
   id: string; title: string | null; is_group: boolean; created_at?: string;
-  avatar_url?: string | null; admins_only?: boolean; last?: Msg | null; peer?: Peer;
+  avatar_url?: string | null; admins_only?: boolean; pinned_message_id?: string | null; last?: Msg | null; peer?: Peer;
 };
 
 export const DELETED_TEXT = "این پیام حذف شد.";
@@ -32,10 +34,17 @@ export function Avatar({ url, label, children }: { url?: string | null; label: s
   return <div className="avatar">{u ? <img src={u} alt="" /> : label.slice(0, 1) || "؟"}{children}</div>;
 }
 
-// Turns http(s) links inside plain text into clickable links.
-export function Linkified({ text }: { text: string }) {
-  const parts = text.split(/(https?:\/\/[^\s<>"']+)/g);
-  return <>{parts.map((p, i) => (i % 2 ? <a key={i} href={p} target="_blank" rel="noreferrer noopener" style={{ color: "#cfc6ff", textDecoration: "underline" }}>{p}</a> : p))}</>;
+// Makes http(s) links clickable and highlights @mentions (yours stands out more).
+export function Linkified({ text, me }: { text: string; me?: string | null }) {
+  const parts = text.split(/(https?:\/\/[^\s<>"']+|@[a-z0-9_.-]{3,24})/gi);
+  return <>{parts.map((p, i) => {
+    if (!(i % 2)) return p;
+    if (p.startsWith("@")) {
+      const mine = !!me && p.slice(1).toLowerCase() === me.toLowerCase();
+      return <span key={i} style={{ fontWeight: 700, borderRadius: 4, padding: mine ? "0 3px" : 0, background: mine ? "rgba(255,209,102,.35)" : "transparent" }}>{p}</span>;
+    }
+    return <a key={i} href={p} target="_blank" rel="noreferrer noopener" style={{ color: "#cfc6ff", textDecoration: "underline" }}>{p}</a>;
+  })}</>;
 }
 
 export async function uploadFile(file: File) {

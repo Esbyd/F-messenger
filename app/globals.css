@@ -51,3 +51,50 @@
   .chat-search{padding:8px 10px}
   .toast{max-width:90vw}
 }
+/* ---- v4: reactions, pins, voice, forwards ---- */
+.pin-bar{display:flex;align-items:center;gap:8px;padding:7px 20px;border-bottom:1px solid var(--line);background:rgba(124,92,255,.08);font-size:12px;cursor:pointer}
+.pin-bar span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pin-bar .icon-btn{width:28px;height:28px}
+.fwd{font-size:11px;color:#d5d0ff;opacity:.85;margin-bottom:3px}
+.reactions{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+.chip{border:1px solid var(--line);background:rgba(255,255,255,.08);color:inherit;border-radius:12px;padding:1px 8px;font-size:12px}
+.chip.mine{border-color:var(--accent);background:rgba(124,92,255,.28)}
+.react-pop{position:absolute;top:-48px;left:0;z-index:6;display:flex;gap:2px;padding:4px;background:#151b29;border:1px solid var(--line);border-radius:14px;box-shadow:0 12px 30px #0008}
+.react-pop button{border:0;background:transparent;font-size:20px;padding:4px 6px;border-radius:8px}
+.react-pop button:hover{background:rgba(255,255,255,.1)}
+.rec{flex:1;display:flex;align-items:center;gap:10px;padding:8px 10px;font-size:13px}
+.rec .mini-btn:first-of-type{margin-inline-start:auto}
+.rec-dot{width:10px;height:10px;border-radius:50%;background:#e5484d;animation:recpulse 1s infinite}
+@keyframes recpulse{50%{opacity:.25}}
+.msg audio{max-width:100%}
+@media(max-width:800px){.pin-bar{padding:7px 10px}}
+
+/* ---- v4: light theme ---- */
+html[data-theme=light]{--bg:#f2f3f8;--panel:rgba(255,255,255,.94);--line:rgba(15,23,42,.11);--text:#161a26;--muted:#5b6474;--accent:#6b4df0;--bubble:#ffffff}
+html[data-theme=light],html[data-theme=light] body{background:radial-gradient(circle at 80% 0%,rgba(124,92,255,.10),transparent 30rem),var(--bg)}
+html[data-theme=light] .app{background:rgba(255,255,255,.78);box-shadow:0 20px 60px rgba(30,41,90,.14)}
+html[data-theme=light] .sidebar{background:rgba(247,248,252,.9)}
+html[data-theme=light] .chat:hover,html[data-theme=light] .chat.active{background:rgba(15,23,42,.05)}
+html[data-theme=light] .icon-btn,html[data-theme=light] .search,html[data-theme=light] .sidebar-actions button,html[data-theme=light] .profile,html[data-theme=light] .mini-btn{background:rgba(15,23,42,.04);color:var(--text)}
+html[data-theme=light] .avatar{background:linear-gradient(135deg,#dfe4f5,#c7cfe8);color:#1c2540}
+html[data-theme=light] .online,html[data-theme=light] .unread{border-color:#fff}
+html[data-theme=light] .msg{background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.06)}
+html[data-theme=light] .me .msg{background:linear-gradient(135deg,#7657ff,#5b43d9);color:#fff}
+html[data-theme=light] .me .msg .fwd,html[data-theme=light] .me .msg .reply-preview{color:#fff}
+html[data-theme=light] .msg-meta{color:rgba(15,23,42,.5)}
+html[data-theme=light] .me .msg-meta{color:rgba(255,255,255,.75)}
+html[data-theme=light] .attachment{color:inherit}
+html[data-theme=light] .reply-preview,html[data-theme=light] .composer-context,html[data-theme=light] .fwd{background:rgba(15,23,42,.06);color:#4b3fb8}
+html[data-theme=light] .me .msg .reply-preview{background:rgba(255,255,255,.2)}
+html[data-theme=light] .composer-box{background:#fff}
+html[data-theme=light] .emoji-picker,html[data-theme=light] .header-menu,html[data-theme=light] .modal,html[data-theme=light] .toast,html[data-theme=light] .react-pop{background:#fff;color:var(--text)}
+html[data-theme=light] .header-menu button{color:var(--text)}
+html[data-theme=light] .modal-input,html[data-theme=light] .modal input:not([type=checkbox]),html[data-theme=light] .chat-search input,html[data-theme=light] .auth-card label input,html[data-theme=light] .login-kind,html[data-theme=light] .auth-tabs{background:#eef0f6;color:var(--text)}
+html[data-theme=light] .auth-tabs button.active,html[data-theme=light] .login-kind button.active,html[data-theme=light] .seg button.on{background:#e4dfff;color:#2b1f8f}
+html[data-theme=light] .chip{background:rgba(15,23,42,.06)}
+html[data-theme=light] .me .msg .chip{background:rgba(255,255,255,.2)}
+html[data-theme=light] .pin-bar,html[data-theme=light] .chat-search{background:rgba(107,77,240,.07)}
+html[data-theme=light] .auth-status{color:#3a2fa0}
+html[data-theme=light] .toast{border-color:var(--line)}
+html[data-theme=light] .msg a{color:#4b3fb8}
+html[data-theme=light] .me .msg a{color:#e6e0ff}
