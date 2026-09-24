@@ -1,5 +1,5 @@
 "use client";
-import { FormEvent, useState } from "react";
+import { FormEvent, useMemo, useState } from "react";
 import { Mail, Lock, UserRound, Zap, Chrome } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
@@ -8,7 +8,7 @@ function normalizeUsername(v: string) { return v.trim().toLowerCase().replace(/[
 function usernameEmail(username: string) { return `${normalizeUsername(username)}${LOCAL_DOMAIN}`; }
 
 export default function AuthPage() {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const [mode,setMode]=useState<"login"|"register">("login");
   const [loginKind,setLoginKind]=useState<"username"|"email">("username");
   const [username,setUsername]=useState(""); const [email,setEmail]=useState(""); const [password,setPassword]=useState("");

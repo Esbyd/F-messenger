@@ -1,63 +1,34 @@
 # F-messenger
 
-Full-stack messaging app built with Next.js, Supabase, and Cloudflare Workers.
+پیام‌رسان فارسی (RTL) با **Next.js + Supabase** که روی **Cloudflare Workers** (با `vinext`) یا Vercel اجرا می‌شود.
 
-## Cloudflare build
+## امکانات
+- ثبت‌نام/ورود با نام کاربری، ایمیل یا Google
+- چت خصوصی و گروهی (جست‌وجوی کاربر و گروه)
+- پیام لحظه‌ای (Supabase Realtime)، نشانگر «در حال نوشتن»، وضعیت آنلاین
+- پاسخ، ویرایش، حذف پیام؛ ارسال تصویر و فایل تا ۲۰ مگابایت
+- تیک خوانده‌شدن (✓ / ✓✓)، شمارنده‌ی پیام خوانده‌نشده، اعلان مرورگر
 
-This archive is the Cloudflare-ready variant using vinext.
-
-- Supabase remains the backend.
-- Authentication, Realtime, Storage, and database remain in Supabase.
-- Group creation includes the required `created_by` value.
-- Cloudflare deployment uses `vinext` + `@cloudflare/vite-plugin`.
-
-See `CLOUDFLARE.md` for deployment steps.
-
-# Nova Messenger
-
-یک رابط پیام‌رسان مدرن و RTL ساخته‌شده با Next.js و آماده استقرار روی Vercel.
-
-## اجرای سریع
+## راه‌اندازی
+1. یک پروژه Supabase بسازید.
+2. در SQL Editor به ترتیب اجرا کنید:
+   1. `supabase/schema.sql`
+   2. `supabase/002_improvements.sql`
+3. در Supabase → Authentication → Providers → Email گزینه‌ی **Confirm email** را **خاموش** کنید
+   (ثبت‌نام با نام کاربری از ایمیل ساختگی `@f-messenger.local` استفاده می‌کند و تأیید ایمیل هرگز کامل نمی‌شود).
+4. فایل `.env.local` را از روی `.env.example` بسازید و دو مقدار را پر کنید.
+5. اجرا:
 
 ```bash
 npm install
 npm run dev
 ```
 
-سپس `http://localhost:3000` را باز کنید.
+## استقرار
+- **Cloudflare:** `CLOUDFLARE.md`
+- **Vercel:** `DEPLOY.md`
 
-## وضعیت فعلی
-
-این نسخه یک UI/UX کامل و قابل‌تعامل دارد: جست‌وجوی گفتگو، انتخاب چت، ارسال پیام، وضعیت آنلاین، responsive و حالت موبایل.
-
-برای تبدیل آن به پیام‌رسان واقعی، فایل `supabase/schema.sql` را در Supabase اجرا کنید و احراز هویت/Realtime را طبق بخش بعدی وصل کنید.
-
-## اتصال به Supabase
-
-1. یک پروژه Supabase بسازید.
-2. SQL داخل `supabase/schema.sql` را اجرا کنید.
-3. متغیرهای محیطی زیر را در `.env.local` قرار دهید:
-
-```env
-NEXT_PUBLIC_SUPABASE_URL=...
-NEXT_PUBLIC_SUPABASE_ANON_KEY=...
-```
-
-4. در Vercel همین دو Environment Variable را برای Production/Preview/Development تنظیم کنید.
-
-## استقرار روی Vercel
-
-Repository را به Vercel متصل کنید؛ Framework روی Next.js تشخیص داده می‌شود و Build Command همان `next build` است.
-
-## ایده‌های مرحله بعد
-
-- ثبت‌نام و ورود با ایمیل/Google
-- چت یک‌به‌یک و گروهی واقعی
-- Supabase Realtime
-- ارسال فایل و تصویر به Storage
-- reply / edit / delete / reactions
-- typing indicator و read receipts
-- نوتیفیکیشن مرورگر
-- جست‌وجوی پیام‌ها
-- dark/light theme
-- PWA و نصب روی موبایل
+## نکات امنیتی
+- کلید `service_role` را هرگز در متغیرهای `NEXT_PUBLIC_*` یا کد کلاینت نگذارید.
+- امنیت واقعی با RLS در Supabase است، نه رابط کاربری.
+- باکت `chat-files` فعلاً عمومی است؛ برای محیط واقعی بهتر است خصوصی شود و از Signed URL استفاده کنید.
