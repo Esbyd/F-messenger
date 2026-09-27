@@ -1,38 +1,41 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { Mic, MicOff, Phone, PhoneOff, Video, VideoOff } from "lucide-react";
 import { Avatar } from "./shared";
 
 type Signal =
-  | { kind: "invite"; callId: string; from: string; fromName: string; fromAvatar: string | null; video: boolean; conversationId: string }
-  | { kind: "accept"; callId: string }
-  | { kind: "decline"; callId: string; reason?: "declined" | "busy" }
-  | { kind: "cancel"; callId: string }
-  | { kind: "end"; callId: string }
-  | { kind: "offer"; callId: string; sdp: RTCSessionDescriptionInit }
-  | { kind: "answer"; callId: string; sdp: RTCSessionDescriptionInit }
-  | { kind: "ice"; callId: string; candidate: RTCIceCandidateInit };
+  | { kind: "invite"; callId: string; from: string; fromName: string; fromAvatar: string | null; video: boolean; offer: RTCSessionDescriptionInit }
+  | { kind: "answer"; callId: string; from: string; sdp: RTCSessionDescriptionInit }
+  | { kind: "decline"; callId: string; from: string; reason?: "declined" | "busy" }
+  | { kind: "cancel" | "end"; callId: string; from: string };
 
 type Peer = { id: string; name: string; avatar: string | null };
-type Phase = "idle" | "ringing-out" | "ringing-in" | "connecting" | "connected" | "ended";
+type Phase = "idle" | "ringing-out" | "ringing-in" | "connecting" | "connected";
 const RING_TIMEOUT_MS = 30000;
 
-// Open Relay Project (metered.ca): a free, public TURN server, no account needed.
-// It is a shared community service with no uptime guarantee — fine for a personal
-// or small-scale messenger, but if calls become unreliable later, get your own
-// free 20GB/month key at metered.ca/tools/openrelay and swap the credentials below.
+// Non-trickle ICE: the offer/answer is not sent until ICE gathering is complete.
+// This removes the most common race in browser-to-browser calls where ICE candidates
+// are broadcast before the other browser has joined the call channel.
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun.relay.metered.ca:80" },
+  { urls: "stun:stun.cloudflare.com:3478" },
   { urls: "turn:openrelay.metered.ca:80", username: "openrelayproject", credential: "openrelayproject" },
   { urls: "turn:openrelay.metered.ca:443", username: "openrelayproject", credential: "openrelayproject" },
   { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelayproject", credential: "openrelayproject" },
 ];
 
-// Handles 1:1 voice/video calls: signaling rides Supabase Realtime broadcast
-// (one channel per user for invites, one per call for the WebRTC handshake).
-// Uses the free Open Relay Project TURN server so calls also work across mobile networks.
+async function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 12000) {
+  if (pc.iceGatheringState === "complete") return;
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => { if (done) return; done = true; pc.removeEventListener("icegatheringstatechange", onChange); resolve(); };
+    const onChange = () => { if (pc.iceGatheringState === "complete") finish(); };
+    pc.addEventListener("icegatheringstatechange", onChange);
+    setTimeout(finish, timeoutMs);
+  });
+}
+
 export function useCallManager(supabase: SupabaseClient, userId: string, myName: string, myAvatar: string | null) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [video, setVideo] = useState(false);
@@ -46,71 +49,57 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const callIdRef = useRef<string | null>(null);
-  const callChanRef = useRef<RealtimeChannel | null>(null);
-  const inboxChanRef = useRef<RealtimeChannel | null>(null);
-  const ringTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const durationTimer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
-  const pendingIce = useRef<RTCIceCandidateInit[]>([]);
-  const phaseRef = useRef<Phase>("idle"); phaseRef.current = phase;
+  const ringTimer = useRef<ReturnType<typeof setTimeout> | undefined>();
+  const durationTimer = useRef<ReturnType<typeof setInterval> | undefined>();
+  const phaseRef = useRef<Phase>("idle");
+  phaseRef.current = phase;
 
-  async function sendTo(userTarget: string, sig: Signal) {
-    // Use a temporary channel and JOIN it before broadcasting. Calling send() on a
-    // channel that is still in "joining" state can drop the signal.
-    const ch = supabase.channel("calls:" + userTarget);
+  function stopMedia() {
+    pcRef.current?.getSenders().forEach((s) => s.track?.stop());
+    pcRef.current?.close();
+    pcRef.current = null;
+    setLocalStream((s) => { s?.getTracks().forEach((t) => t.stop()); return null; });
+    setRemoteStream(null);
+  }
+
+  function cleanup(next: Phase = "idle") {
+    clearTimeout(ringTimer.current);
+    clearInterval(durationTimer.current);
+    stopMedia();
+    setSeconds(0);
+    setMuted(false);
+    setCamOff(false);
+    setPhase(next);
+    if (next === "idle") {
+      callIdRef.current = null;
+      setPeer(null);
+    }
+  }
+
+  async function sendTo(targetUserId: string, signal: Signal) {
+    // We join a short-lived sender channel, but the recipient has a permanent
+    // subscription to the same user topic. The message is sent only after JOIN.
+    const ch = supabase.channel("calls:" + targetUserId);
     try {
       const joined = await new Promise<boolean>((resolve) => {
-        let done = false;
-        const finish = (ok: boolean) => { if (!done) { done = true; resolve(ok); } };
+        let finished = false;
+        const finish = (ok: boolean) => { if (!finished) { finished = true; resolve(ok); } };
         ch.subscribe((status) => {
           if (status === "SUBSCRIBED") finish(true);
-          else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") finish(false);
+          if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") finish(false);
         });
         setTimeout(() => finish(false), 8000);
       });
       if (!joined) return false;
-      const result = await ch.send({ type: "broadcast", event: "signal", payload: sig });
-      return result === "ok";
+      return (await ch.send({ type: "broadcast", event: "signal", payload: signal })) === "ok";
     } finally {
       await supabase.removeChannel(ch);
     }
   }
 
-  async function sendOnCall(sig: Signal) {
-    const ch = callChanRef.current;
-    if (!ch) return false;
-    if (ch.state !== "joined") {
-      const joined = await new Promise<boolean>((resolve) => {
-        let done = false;
-        const finish = (ok: boolean) => { if (!done) { done = true; resolve(ok); } };
-        const started = Date.now();
-        const wait = () => {
-          if (ch.state === "joined") return finish(true);
-          if (Date.now() - started >= 8000) return finish(false);
-          setTimeout(wait, 25);
-        };
-        wait();
-      });
-      if (!joined) return false;
-    }
-    const result = await ch.send({ type: "broadcast", event: "signal", payload: sig });
-    if (result !== "ok") console.warn("call signal delivery failed:", sig.kind, result);
-    return result === "ok";
-  }
-
-
-  function cleanup(next: Phase) {
-    clearTimeout(ringTimer.current); clearInterval(durationTimer.current);
-    pcRef.current?.getSenders().forEach((s) => s.track?.stop());
-    pcRef.current?.close(); pcRef.current = null;
-    if (callChanRef.current) { supabase.removeChannel(callChanRef.current); callChanRef.current = null; }
-    setLocalStream((s) => { s?.getTracks().forEach((t) => t.stop()); return null; });
-    setRemoteStream(null);
-    pendingIce.current = [];
-    setPhase(next); setSeconds(0); setMuted(false); setCamOff(false);
-    if (next === "idle") { setPeer(null); callIdRef.current = null; }
-  }
-
-  async function buildPeerConnection(callId: string, withVideo: boolean, targetUserId: string) {
+  async function createPeer(withVideo: boolean, peerId: string) {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("MEDIA_UNSUPPORTED");
+    if (typeof RTCPeerConnection === "undefined") throw new Error("RTC_UNSUPPORTED");
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     pcRef.current = pc;
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: withVideo ? { facingMode: "user" } : false });
@@ -119,21 +108,19 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     const remote = new MediaStream();
     setRemoteStream(remote);
     pc.ontrack = (e) => {
-      if (e.streams[0]) e.streams[0].getTracks().forEach((t) => {
-        if (!remote.getTracks().some((rt) => rt.id === t.id)) remote.addTrack(t);
-      });
-      else if (!remote.getTracks().some((rt) => rt.id === e.track.id)) remote.addTrack(e.track);
+      const tracks = e.streams[0]?.getTracks() || [e.track];
+      tracks.forEach((t) => { if (!remote.getTracks().some((x) => x.id === t.id)) remote.addTrack(t); });
     };
-    // ICE candidates go on the per-call channel: both sides are already subscribed to it
-    // (the caller since start(), the callee since it received the invite).
-    pc.onicecandidate = (e) => { if (e.candidate) sendOnCall({ kind: "ice", callId, candidate: e.candidate.toJSON() }); };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "connected" && phaseRef.current !== "connected") {
-        setPhase("connected"); clearTimeout(ringTimer.current);
+      if (pc.connectionState === "connected") {
+        clearTimeout(ringTimer.current);
+        setPhase("connected");
+        clearInterval(durationTimer.current);
         durationTimer.current = setInterval(() => setSeconds((s) => s + 1), 1000);
+      } else if (pc.connectionState === "failed") {
+        setError("WebRTC نتوانست اتصال را برقرار کند. TURN یا محدودیت شبکه را بررسی کنید.");
+        cleanup("idle");
       }
-      if (pc.connectionState === "failed") { setError("اتصال WebRTC برقرار نشد. ممکن است شبکه یا TURN مشکل داشته باشد."); cleanup("idle"); }
-      if (pc.connectionState === "disconnected") setError("ارتباط شبکه ناپایدار است...");
     };
     return pc;
   }
@@ -142,121 +129,139 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     if (phaseRef.current !== "idle") return;
     setError("");
     const callId = crypto.randomUUID();
-    callIdRef.current = callId; setPeer({ id: targetUserId, name: targetName, avatar: targetAvatar }); setVideo(withVideo); setPhase("ringing-out");
-    const callCh = supabase.channel("call:" + callId)
-      .on("broadcast", { event: "signal" }, ({ payload }) => { void onCallSignal(payload as Signal, targetUserId); });
-    callChanRef.current = callCh;
-    const joined = await new Promise<boolean>((resolve) => {
-      let settled = false;
-      const done = (ok: boolean) => { if (!settled) { settled = true; resolve(ok); } };
-      callCh.subscribe((status) => {
-        if (status === "SUBSCRIBED") done(true);
-        else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") done(false);
+    callIdRef.current = callId;
+    setPeer({ id: targetUserId, name: targetName, avatar: targetAvatar });
+    setVideo(withVideo);
+    setPhase("ringing-out");
+    try {
+      // Build the complete offer BEFORE ringing. No offer/ICE race remains after answer.
+      const pc = await createPeer(withVideo, targetUserId);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await waitForIceGathering(pc);
+      const completeOffer = pc.localDescription;
+      if (!completeOffer) throw new Error("NO_OFFER");
+      const sent = await sendTo(targetUserId, {
+        kind: "invite", callId, from: userId, fromName: myName, fromAvatar: myAvatar, video: withVideo, offer: completeOffer
       });
-      setTimeout(() => done(false), 8000);
-    });
-    if (!joined) { setError("اتصال سرویس تماس برقرار نشد."); cleanup("idle"); return; }
-    const sent = await sendTo(targetUserId, { kind: "invite", callId, from: userId, fromName: myName, fromAvatar: myAvatar, video: withVideo, conversationId: "" });
-    if (!sent) { setError("ارسال درخواست تماس ناموفق بود."); cleanup("idle"); return; }
-    ringTimer.current = setTimeout(() => { sendTo(targetUserId, { kind: "cancel", callId }); setError("پاسخی داده نشد."); cleanup("idle"); }, RING_TIMEOUT_MS);
+      if (!sent) throw new Error("SIGNAL_FAILED");
+      ringTimer.current = setTimeout(async () => {
+        await sendTo(targetUserId, { kind: "cancel", callId, from: userId });
+        setError("پاسخی داده نشد.");
+        cleanup("idle");
+      }, RING_TIMEOUT_MS);
+    } catch (e) {
+      console.error("call start failed", e);
+      const msg = e instanceof DOMException && e.name === "NotAllowedError"
+        ? "دسترسی میکروفون/دوربین مسدود است. اجازه دسترسی را فعال کنید."
+        : e instanceof Error && e.message === "MEDIA_UNSUPPORTED"
+          ? "این مرورگر به میکروفون دسترسی ندارد."
+          : "شروع تماس ناموفق بود.";
+      setError(msg);
+      cleanup("idle");
+    }
   }
 
   async function accept() {
-    const callId = callIdRef.current, target = peer?.id;
-    if (!callId || !target) return;
-    clearTimeout(ringTimer.current); setPhase("connecting");
+    if (phaseRef.current !== "ringing-in") return;
+    const callId = callIdRef.current;
+    const target = peer?.id;
+    const offer = pendingOfferRef.current;
+    if (!callId || !target || !offer) return;
+    clearTimeout(ringTimer.current);
+    setPhase("connecting");
     try {
-      await buildPeerConnection(callId, video, target);
-      await sendOnCall({ kind: "accept", callId });
-    } catch { setError("دسترسی به میکروفون یا دوربین داده نشد."); decline(); }
+      const pc = await createPeer(offer.video, target);
+      await pc.setRemoteDescription(offer.sdp);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await waitForIceGathering(pc);
+      const completeAnswer = pc.localDescription;
+      if (!completeAnswer) throw new Error("NO_ANSWER");
+      const sent = await sendTo(target, { kind: "answer", callId, from: userId, sdp: completeAnswer });
+      if (!sent) throw new Error("SIGNAL_FAILED");
+    } catch (e) {
+      console.error("call accept failed", e);
+      setError(e instanceof DOMException && e.name === "NotAllowedError" ? "اجازه میکروفون/دوربین داده نشده است." : "پاسخ تماس ناموفق بود.");
+      await sendTo(target, { kind: "decline", callId, from: userId, reason: "declined" }).catch(() => {});
+      cleanup("idle");
+    }
   }
+
+  const pendingOfferRef = useRef<{ sdp: RTCSessionDescriptionInit; video: boolean } | null>(null);
 
   async function decline(reason: "declined" | "busy" = "declined") {
     const callId = callIdRef.current, target = peer?.id;
-    if (callId && target) await sendOnCall({ kind: "decline", callId, reason });
+    if (callId && target) await sendTo(target, { kind: "decline", callId, from: userId, reason });
+    pendingOfferRef.current = null;
     cleanup("idle");
   }
 
   async function hangup() {
     const callId = callIdRef.current, target = peer?.id;
-    if (callId && target) {
-      await sendOnCall({ kind: "end", callId });
-      await sendTo(target, { kind: "end", callId });
-    }
+    if (callId && target) await sendTo(target, { kind: "end", callId, from: userId });
+    pendingOfferRef.current = null;
     cleanup("idle");
   }
 
-  function toggleMute() { localStream?.getAudioTracks().forEach((t) => (t.enabled = muted)); setMuted((v) => !v); }
-  function toggleCam() { localStream?.getVideoTracks().forEach((t) => (t.enabled = camOff)); setCamOff((v) => !v); }
-
-  async function onCallSignal(sig: Signal, targetUserId: string) {
-    if (sig.callId !== callIdRef.current) return;
-    if (sig.kind === "accept") {
-      setPhase("connecting");
-      try {
-        const pc = await buildPeerConnection(sig.callId, video, targetUserId);
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        const sdp = pc.localDescription || offer;
-        if (!(await sendOnCall({ kind: "offer", callId: sig.callId, sdp }))) setError("ارسال اطلاعات تماس ناموفق بود.");
-      } catch (e) {
-        console.error("call offer failed", e);
-        setError("ایجاد اتصال تماس ناموفق بود.");
-      }
-    } else if (sig.kind === "offer") {
-      const pc = pcRef.current; if (!pc) return;
-      try {
-        await pc.setRemoteDescription(sig.sdp);
-        for (const c of pendingIce.current) await pc.addIceCandidate(c).catch(() => {});
-        pendingIce.current = [];
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        const sdp = pc.localDescription || answer;
-        if (!(await sendOnCall({ kind: "answer", callId: sig.callId, sdp }))) setError("ارسال پاسخ تماس ناموفق بود.");
-      } catch (e) {
-        console.error("call answer failed", e);
-        setError("پاسخ WebRTC ایجاد نشد.");
-      }
-    } else if (sig.kind === "answer") {
-      const pc = pcRef.current; if (!pc) return;
-      try {
-        await pc.setRemoteDescription(sig.sdp);
-        for (const c of pendingIce.current) await pc.addIceCandidate(c).catch(() => {});
-        pendingIce.current = [];
-      } catch (e) {
-        console.error("call remote answer failed", e);
-        setError("پاسخ تماس دریافت شد ولی اعمال نشد.");
-      }
-    } else if (sig.kind === "ice") {
-      const pc = pcRef.current;
-      if (pc?.remoteDescription) await pc.addIceCandidate(sig.candidate).catch(() => {});
-      else pendingIce.current.push(sig.candidate);
-    } else if (sig.kind === "decline") {
-      setError(sig.reason === "busy" ? "کاربر در تماس دیگری است." : "تماس رد شد.");
-      cleanup("idle");
-    } else if (sig.kind === "cancel" || sig.kind === "end") {
-      cleanup("idle");
-    }
+  function toggleMute() {
+    localStream?.getAudioTracks().forEach((t) => { t.enabled = muted; });
+    setMuted((v) => !v);
+  }
+  function toggleCam() {
+    localStream?.getVideoTracks().forEach((t) => { t.enabled = camOff; });
+    setCamOff((v) => !v);
   }
 
-  // Global listener: incoming invites addressed to me, from any open chat.
   useEffect(() => {
-    const ch = supabase.channel("calls:" + userId).on("broadcast", { event: "signal" }, ({ payload }) => {
-      const sig = payload as Signal;
-      if (sig.kind === "invite") {
-        if (phaseRef.current !== "idle") { supabase.channel("call:" + sig.callId).send({ type: "broadcast", event: "signal", payload: { kind: "decline", callId: sig.callId, reason: "busy" } }); return; }
-        callIdRef.current = sig.callId; setPeer({ id: sig.from, name: sig.fromName, avatar: sig.fromAvatar }); setVideo(sig.video); setError(""); setPhase("ringing-in");
-        const callCh = supabase.channel("call:" + sig.callId)
-          .on("broadcast", { event: "signal" }, ({ payload: p2 }) => { void onCallSignal(p2 as Signal, sig.from); });
-        callChanRef.current = callCh;
-        callCh.subscribe((status) => {
-          if (status !== "SUBSCRIBED") console.warn("incoming call channel status:", status);
-        });
-        ringTimer.current = setTimeout(() => cleanup("idle"), RING_TIMEOUT_MS);
-      } else if (sig.kind === "cancel" && sig.callId === callIdRef.current) { cleanup("idle"); }
-    }).subscribe();
-    inboxChanRef.current = ch;
-    return () => { supabase.removeChannel(ch); cleanup("idle"); };
+    const ch = supabase.channel("calls:" + userId)
+      .on("broadcast", { event: "signal" }, ({ payload }) => {
+        const sig = payload as Signal;
+        if (!sig || !sig.callId) return;
+
+        if (sig.kind === "invite") {
+          if (phaseRef.current !== "idle") {
+            void sendTo(sig.from, { kind: "decline", callId: sig.callId, from: userId, reason: "busy" });
+            return;
+          }
+          callIdRef.current = sig.callId;
+          pendingOfferRef.current = { sdp: sig.offer, video: sig.video };
+          setPeer({ id: sig.from, name: sig.fromName || "کاربر", avatar: sig.fromAvatar || null });
+          setVideo(sig.video);
+          setError("");
+          setPhase("ringing-in");
+          ringTimer.current = setTimeout(() => { pendingOfferRef.current = null; cleanup("idle"); }, RING_TIMEOUT_MS);
+          return;
+        }
+
+        if (sig.callId !== callIdRef.current) return;
+        if (sig.kind === "answer") {
+          const pc = pcRef.current;
+          if (!pc) return;
+          clearTimeout(ringTimer.current);
+          setPhase("connecting");
+          pc.setRemoteDescription(sig.sdp).catch((e) => {
+            console.error("set answer failed", e);
+            setError("پاسخ تماس دریافت شد ولی WebRTC نتوانست آن را اعمال کند.");
+          });
+        } else if (sig.kind === "decline") {
+          setError(sig.reason === "busy" ? "طرف مقابل مشغول است." : "تماس رد شد.");
+          cleanup("idle");
+        } else if (sig.kind === "cancel" || sig.kind === "end") {
+          cleanup("idle");
+        }
+      });
+    let alive = true;
+    ch.subscribe((status) => {
+      if (!alive && status === "SUBSCRIBED") return;
+      if (status !== "SUBSCRIBED") console.warn("call inbox status:", status);
+    });
+    return () => {
+      alive = false;
+      supabase.removeChannel(ch);
+      cleanup("idle");
+    };
+    // The manager must have exactly one inbox subscription for the logged-in user.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
 
@@ -270,7 +275,7 @@ export function CallOverlay(call: ReturnType<typeof useCallManager>) {
   const audioRef = useRef<HTMLAudioElement>(null);
   useEffect(() => { if (localRef.current) localRef.current.srcObject = localStream; }, [localStream]);
   useEffect(() => { if (remoteRef.current) remoteRef.current.srcObject = remoteStream; }, [remoteStream]);
-  useEffect(() => { if (audioRef.current) audioRef.current.srcObject = remoteStream; }, [remoteStream]);
+  useEffect(() => { if (audioRef.current) { audioRef.current.srcObject = remoteStream; void audioRef.current.play().catch(() => {}); } }, [remoteStream]);
 
   if (phase === "idle") return error ? <div className="toast">{error}</div> : null;
   const label = phase === "ringing-out" ? "در حال تماس..." : phase === "ringing-in" ? (video ? "تماس تصویری" : "تماس صوتی") : phase === "connecting" ? "در حال اتصال..." : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -281,14 +286,14 @@ export function CallOverlay(call: ReturnType<typeof useCallManager>) {
     {video && localStream && (phase === "connecting" || phase === "connected") && <video ref={localRef} autoPlay playsInline muted className="call-video local" />}
     <div className="call-actions">
       {phase === "ringing-in" ? <>
-        <button className="call-btn decline" aria-label="رد تماس" onClick={() => decline()}><PhoneOff size={22} /></button>
-        <button className="call-btn accept" aria-label="پاسخ" onClick={accept}><Phone size={22} /></button>
+        <button className="call-btn decline" aria-label="رد تماس" onClick={() => void decline()}><PhoneOff size={22} /></button>
+        <button className="call-btn accept" aria-label="پاسخ" onClick={() => void accept()}><Phone size={22} /></button>
       </> : <>
         {(phase === "connecting" || phase === "connected") && <>
           <button className="call-btn" aria-label={muted ? "فعال کردن میکروفون" : "قطع میکروفون"} onClick={toggleMute}>{muted ? <MicOff size={20} /> : <Mic size={20} />}</button>
           {video && <button className="call-btn" aria-label={camOff ? "روشن کردن دوربین" : "خاموش کردن دوربین"} onClick={toggleCam}>{camOff ? <VideoOff size={20} /> : <Video size={20} />}</button>}
         </>}
-        <button className="call-btn decline" aria-label="پایان تماس" onClick={hangup}><PhoneOff size={22} /></button>
+        <button className="call-btn decline" aria-label="پایان تماس" onClick={() => void hangup()}><PhoneOff size={22} /></button>
       </>}
     </div>
   </div>;
