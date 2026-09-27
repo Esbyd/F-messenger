@@ -78,7 +78,9 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     const remote = new MediaStream();
     setRemoteStream(remote);
     pc.ontrack = (e) => e.streams[0]?.getTracks().forEach((t) => remote.addTrack(t));
-    pc.onicecandidate = (e) => { if (e.candidate) sendTo(targetUserId, { kind: "ice", callId, candidate: e.candidate.toJSON() }); };
+    // ICE candidates go on the per-call channel: both sides are already subscribed to it
+    // (the caller since start(), the callee since it received the invite).
+    pc.onicecandidate = (e) => { if (e.candidate) sendOnCall({ kind: "ice", callId, candidate: e.candidate.toJSON() }); };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected" && phaseRef.current !== "connected") {
         setPhase("connected"); clearTimeout(ringTimer.current);
@@ -105,13 +107,13 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     clearTimeout(ringTimer.current); setPhase("connecting");
     try {
       await buildPeerConnection(callId, video, target);
-      sendTo(target, { kind: "accept", callId });
+      sendOnCall({ kind: "accept", callId });
     } catch { setError("دسترسی به میکروفون یا دوربین داده نشد."); decline(); }
   }
 
   function decline(reason: "declined" | "busy" = "declined") {
     const callId = callIdRef.current, target = peer?.id;
-    if (callId && target) sendTo(target, { kind: "decline", callId, reason });
+    if (callId && target) sendOnCall({ kind: "decline", callId, reason });
     cleanup("idle");
   }
 
@@ -162,7 +164,7 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     const ch = supabase.channel("calls:" + userId).on("broadcast", { event: "signal" }, ({ payload }) => {
       const sig = payload as Signal;
       if (sig.kind === "invite") {
-        if (phaseRef.current !== "idle") { supabase.channel("calls:" + sig.from).send({ type: "broadcast", event: "signal", payload: { kind: "decline", callId: sig.callId, reason: "busy" } }); return; }
+        if (phaseRef.current !== "idle") { supabase.channel("call:" + sig.callId).send({ type: "broadcast", event: "signal", payload: { kind: "decline", callId: sig.callId, reason: "busy" } }); return; }
         callIdRef.current = sig.callId; setPeer({ id: sig.from, name: sig.fromName, avatar: sig.fromAvatar }); setVideo(sig.video); setError(""); setPhase("ringing-in");
         callChanRef.current = supabase.channel("call:" + sig.callId).on("broadcast", { event: "signal" }, ({ payload: p2 }) => onCallSignal(p2 as Signal, sig.from)).subscribe();
         ringTimer.current = setTimeout(() => cleanup("idle"), RING_TIMEOUT_MS);
