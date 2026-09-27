@@ -5,7 +5,9 @@ import { Mic, MicOff, Phone, PhoneOff, Video, VideoOff } from "lucide-react";
 import { Avatar } from "./shared";
 
 type Signal =
-  | { kind: "invite"; callId: string; from: string; fromName: string; fromAvatar: string | null; video: boolean; offer: RTCSessionDescriptionInit }
+  | { kind: "invite"; callId: string; from: string; fromName: string; fromAvatar: string | null; video: boolean }
+  | { kind: "accept"; callId: string; from: string }
+  | { kind: "offer"; callId: string; from: string; sdp: RTCSessionDescriptionInit }
   | { kind: "answer"; callId: string; from: string; sdp: RTCSessionDescriptionInit }
   | { kind: "ice"; callId: string; from: string; candidate: RTCIceCandidateInit }
   | { kind: "decline"; callId: string; from: string; reason?: "declined" | "busy" }
@@ -145,39 +147,22 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     setPeer({ id: targetUserId, name: targetName, avatar: targetAvatar });
     setVideo(withVideo);
     setPhase("ringing-out");
-    try {
-      // Build the complete offer BEFORE ringing. No offer/ICE race remains after answer.
-      const pc = await createPeer(withVideo, targetUserId);
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      const localOffer = pc.localDescription;
-      if (!localOffer) throw new Error("NO_OFFER");
-      // Ring immediately. ICE candidates are trickled separately so the callee does not
-      // wait for STUN/TURN gathering before seeing the incoming call.
-      const sent = await sendTo(targetUserId, {
-        kind: "invite", callId, from: userId, fromName: myName, fromAvatar: myAvatar, video: withVideo, offer: localOffer
-      });
-      if (!sent) throw new Error("SIGNAL_FAILED");
-      inviteSentRef.current = true;
-      const queued = pendingIceRef.current.splice(0);
-      for (const candidate of queued) {
-        await sendTo(targetUserId, { kind: "ice", callId, from: userId, candidate });
-      }
-      ringTimer.current = setTimeout(async () => {
-        await sendTo(targetUserId, { kind: "cancel", callId, from: userId });
-        setError("پاسخی داده نشد.");
-        cleanup("idle");
-      }, RING_TIMEOUT_MS);
-    } catch (e) {
-      console.error("call start failed", e);
-      const msg = e instanceof DOMException && e.name === "NotAllowedError"
-        ? "دسترسی میکروفون/دوربین مسدود است. اجازه دسترسی را فعال کنید."
-        : e instanceof Error && e.message === "MEDIA_UNSUPPORTED"
-          ? "این مرورگر به میکروفون دسترسی ندارد."
-          : "شروع تماس ناموفق بود.";
-      setError(msg);
+
+    // Send the ring immediately. Do NOT request microphone/camera or contact TURN
+    // before the callee answers; those operations can delay or block the ringtone.
+    const sent = await sendTo(targetUserId, {
+      kind: "invite", callId, from: userId, fromName: myName, fromAvatar: myAvatar, video: withVideo
+    });
+    if (!sent) {
+      setError("ارسال تماس ناموفق بود. اتصال Realtime را بررسی کنید.");
       cleanup("idle");
+      return;
     }
+    ringTimer.current = setTimeout(async () => {
+      await sendTo(targetUserId, { kind: "cancel", callId, from: userId });
+      setError("پاسخی داده نشد.");
+      cleanup("idle");
+    }, RING_TIMEOUT_MS);
   }
 
   async function flushRemoteIce(pc: RTCPeerConnection) {
@@ -191,41 +176,28 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     if (phaseRef.current !== "ringing-in") return;
     const callId = callIdRef.current;
     const target = peer?.id;
-    const offer = pendingOfferRef.current;
-    if (!callId || !target || !offer) return;
+    if (!callId || !target) return;
     clearTimeout(ringTimer.current);
     setPhase("connecting");
-    try {
-      const pc = await createPeer(offer.video, target);
-      await pc.setRemoteDescription(offer.sdp);
-      await flushRemoteIce(pc);
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      const localAnswer = pc.localDescription;
-      if (!localAnswer) throw new Error("NO_ANSWER");
-      const sent = await sendTo(target, { kind: "answer", callId, from: userId, sdp: localAnswer });
-      if (!sent) throw new Error("SIGNAL_FAILED");
-    } catch (e) {
-      console.error("call accept failed", e);
-      setError(e instanceof DOMException && e.name === "NotAllowedError" ? "اجازه میکروفون/دوربین داده نشده است." : "پاسخ تماس ناموفق بود.");
-      await sendTo(target, { kind: "decline", callId, from: userId, reason: "declined" }).catch(() => {});
+    // Acknowledge immediately, before touching camera/microphone. The caller then
+    // creates the WebRTC offer and sends it through the same per-user inbox.
+    const sent = await sendTo(target, { kind: "accept", callId, from: userId });
+    if (!sent) {
+      setError("پاسخ تماس ارسال نشد. اتصال Realtime را بررسی کنید.");
       cleanup("idle");
     }
   }
 
-  const pendingOfferRef = useRef<{ sdp: RTCSessionDescriptionInit; video: boolean } | null>(null);
 
   async function decline(reason: "declined" | "busy" = "declined") {
     const callId = callIdRef.current, target = peer?.id;
     if (callId && target) await sendTo(target, { kind: "decline", callId, from: userId, reason });
-    pendingOfferRef.current = null;
     cleanup("idle");
   }
 
   async function hangup() {
     const callId = callIdRef.current, target = peer?.id;
     if (callId && target) await sendTo(target, { kind: "end", callId, from: userId });
-    pendingOfferRef.current = null;
     cleanup("idle");
   }
 
@@ -241,7 +213,7 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
   useEffect(() => {
     const ch = supabase.channel("calls:" + userId, { config: { broadcast: { ack: true } } });
     inboxRef.current = ch
-      .on("broadcast", { event: "signal" }, ({ payload }) => {
+      .on("broadcast", { event: "signal" }, async ({ payload }) => {
         const sig = payload as Signal;
         if (!sig || !sig.callId) return;
 
@@ -252,17 +224,54 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
           }
           callIdRef.current = sig.callId;
           remoteIceQueueRef.current = [];
-          pendingOfferRef.current = { sdp: sig.offer, video: sig.video };
           setPeer({ id: sig.from, name: sig.fromName || "کاربر", avatar: sig.fromAvatar || null });
           setVideo(sig.video);
           setError("");
           setPhase("ringing-in");
-          ringTimer.current = setTimeout(() => { pendingOfferRef.current = null; cleanup("idle"); }, RING_TIMEOUT_MS);
+          ringTimer.current = setTimeout(() => cleanup("idle"), RING_TIMEOUT_MS);
           return;
         }
 
         if (sig.callId !== callIdRef.current) return;
-        if (sig.kind === "answer") {
+        if (sig.kind === "accept") {
+          clearTimeout(ringTimer.current);
+          setPhase("connecting");
+          try {
+            const pc = await createPeer(video, sig.from);
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            const localOffer = pc.localDescription;
+            if (!localOffer) throw new Error("NO_OFFER");
+            await sendTo(sig.from, { kind: "offer", callId: sig.callId, from: userId, sdp: localOffer });
+            inviteSentRef.current = true;
+            const queued = pendingIceRef.current.splice(0);
+            for (const candidate of queued) await sendTo(sig.from, { kind: "ice", callId: sig.callId, from: userId, candidate });
+          } catch (e) {
+            console.error("offer creation failed", e);
+            setError(e instanceof DOMException && e.name === "NotAllowedError" ? "اجازه میکروفون/دوربین داده نشده است." : "شروع اتصال تماس ناموفق بود.");
+            cleanup("idle");
+          }
+        } else if (sig.kind === "offer") {
+          clearTimeout(ringTimer.current);
+          setPhase("connecting");
+          try {
+            const pc = await createPeer(video, sig.from);
+            await pc.setRemoteDescription(sig.sdp);
+            await flushRemoteIce(pc);
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            const localAnswer = pc.localDescription;
+            if (!localAnswer) throw new Error("NO_ANSWER");
+            await sendTo(sig.from, { kind: "answer", callId: sig.callId, from: userId, sdp: localAnswer });
+            inviteSentRef.current = true;
+            const queued = pendingIceRef.current.splice(0);
+            for (const candidate of queued) await sendTo(sig.from, { kind: "ice", callId: sig.callId, from: userId, candidate });
+          } catch (e) {
+            console.error("answer creation failed", e);
+            setError("پاسخ WebRTC ساخته نشد.");
+            cleanup("idle");
+          }
+        } else if (sig.kind === "answer") {
           const pc = pcRef.current;
           if (!pc) return;
           clearTimeout(ringTimer.current);
