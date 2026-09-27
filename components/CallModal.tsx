@@ -60,11 +60,10 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
   const ringTimer = useRef<ReturnType<typeof setTimeout> | undefined>();
   const durationTimer = useRef<ReturnType<typeof setInterval> | undefined>();
   const inboxRef = useRef<ReturnType<SupabaseClient["channel"]> | null>(null);
+  const inboxReadyRef = useRef<Promise<void> | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const remoteIceQueueRef = useRef<RTCIceCandidateInit[]>([]);
   const inviteSentRef = useRef(false);
-  const inboxReadyRef = useRef<Promise<boolean> | null>(null);
-  const videoRef = useRef(false);
   const phaseRef = useRef<Phase>("idle");
   phaseRef.current = phase;
 
@@ -94,31 +93,24 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
   }
 
   async function sendTo(targetUserId: string, signal: Signal) {
-    const ch = inboxRef.current;
-    if (!ch) {
-      console.warn("call inbox does not exist", targetUserId, signal.kind);
-      return false;
-    }
-
-    // The call button can be pressed before Supabase finishes subscribing.
-    // Never drop the invite in that window: wait briefly for SUBSCRIBED.
-    if (ch.state !== "joined") {
-      const ready = inboxReadyRef.current;
-      if (ready) {
-        const ok = await Promise.race([
-          ready,
-          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000)),
-        ]);
-        if (!ok || ch.state !== "joined") {
-          console.warn("call inbox did not become ready", ch.state, signal.kind);
-          return false;
-        }
-      } else {
-        console.warn("call inbox is still initializing", signal.kind);
+    // Never drop an invite just because the Realtime channel is still joining.
+    // The previous implementation returned false here, which made the call button
+    // appear to work while no invite was actually sent.
+    const ready = inboxReadyRef.current;
+    if (ready) {
+      try {
+        await ready;
+      } catch (e) {
+        console.warn("call inbox failed to subscribe", targetUserId, e);
         return false;
       }
     }
 
+    const ch = inboxRef.current;
+    if (!ch || ch.state !== "joined") {
+      console.warn("call inbox is not ready", targetUserId, ch?.state);
+      return false;
+    }
     const result = await ch.send({ type: "broadcast", event: "signal", payload: signal });
     if (result !== "ok") console.warn("call signal send failed", result, signal.kind);
     return result === "ok";
@@ -167,7 +159,6 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     const callId = crypto.randomUUID();
     callIdRef.current = callId;
     setPeer({ id: targetUserId, name: targetName, avatar: targetAvatar });
-    videoRef.current = withVideo;
     setVideo(withVideo);
     setPhase("ringing-out");
 
@@ -234,10 +225,15 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
   }
 
   useEffect(() => {
+    let resolveReady!: () => void;
+    let rejectReady!: (reason?: unknown) => void;
+    let settled = false;
+    inboxReadyRef.current = new Promise<void>((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+
     const ch = supabase.channel("calls:" + userId, { config: { broadcast: { ack: true } } });
-    let resolveReady!: (value: boolean) => void;
-    const readyPromise = new Promise<boolean>((resolve) => { resolveReady = resolve; });
-    inboxReadyRef.current = readyPromise;
     inboxRef.current = ch
       .on("broadcast", { event: "signal" }, async ({ payload }) => {
         const sig = payload as Signal;
@@ -251,7 +247,6 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
           callIdRef.current = sig.callId;
           remoteIceQueueRef.current = [];
           setPeer({ id: sig.from, name: sig.fromName || "کاربر", avatar: sig.fromAvatar || null });
-          videoRef.current = sig.video;
           setVideo(sig.video);
           setError("");
           setPhase("ringing-in");
@@ -264,7 +259,7 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
           clearTimeout(ringTimer.current);
           setPhase("connecting");
           try {
-            const pc = await createPeer(videoRef.current, sig.from);
+            const pc = await createPeer(video, sig.from);
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
             const localOffer = pc.localDescription;
@@ -282,7 +277,7 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
           clearTimeout(ringTimer.current);
           setPhase("connecting");
           try {
-            const pc = await createPeer(sig.video ?? videoRef.current, sig.from);
+            const pc = await createPeer(video, sig.from);
             await pc.setRemoteDescription(sig.sdp);
             await flushRemoteIce(pc);
             const answer = await pc.createAnswer();
@@ -323,19 +318,29 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
       });
     let alive = true;
     ch.subscribe((status) => {
+      if (!alive && status === "SUBSCRIBED") return;
       if (status === "SUBSCRIBED") {
-        resolveReady(true);
-        console.info("call inbox subscribed", userId);
+        if (!settled) { settled = true; resolveReady(); }
+        console.info("call inbox subscribed", "calls:" + userId);
+      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        console.error("call inbox subscription failed:", status);
+        if (!settled) { settled = true; rejectReady(new Error(status)); }
       } else {
         console.warn("call inbox status:", status);
-        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") resolveReady(false);
       }
     });
+    const readyTimeout = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        rejectReady(new Error("CALL_INBOX_TIMEOUT"));
+      }
+    }, 10000);
     return () => {
       alive = false;
+      clearTimeout(readyTimeout);
+      if (!settled) { settled = true; rejectReady(new Error("CALL_INBOX_CLOSED")); }
       if (inboxRef.current === ch) inboxRef.current = null;
       inboxReadyRef.current = null;
-      resolveReady(false);
       void supabase.removeChannel(ch);
       cleanup("idle");
     };
