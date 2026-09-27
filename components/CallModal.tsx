@@ -23,6 +23,7 @@ const RING_TIMEOUT_MS = 30000;
 // or small-scale messenger, but if calls become unreliable later, get your own
 // free 20GB/month key at metered.ca/tools/openrelay and swap the credentials below.
 const ICE_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun.relay.metered.ca:80" },
   { urls: "turn:openrelay.metered.ca:80", username: "openrelayproject", credential: "openrelayproject" },
   { urls: "turn:openrelay.metered.ca:443", username: "openrelayproject", credential: "openrelayproject" },
@@ -53,35 +54,49 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
   const phaseRef = useRef<Phase>("idle"); phaseRef.current = phase;
 
   async function sendTo(userTarget: string, sig: Signal) {
+    // Use a temporary channel and JOIN it before broadcasting. Calling send() on a
+    // channel that is still in "joining" state can drop the signal.
     const ch = supabase.channel("calls:" + userTarget);
-    const result = await ch.send({ type: "broadcast", event: "signal", payload: sig });
-    if (result !== "ok") console.warn("call invite signal was not delivered:", result);
+    try {
+      const joined = await new Promise<boolean>((resolve) => {
+        let done = false;
+        const finish = (ok: boolean) => { if (!done) { done = true; resolve(ok); } };
+        ch.subscribe((status) => {
+          if (status === "SUBSCRIBED") finish(true);
+          else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") finish(false);
+        });
+        setTimeout(() => finish(false), 8000);
+      });
+      if (!joined) return false;
+      const result = await ch.send({ type: "broadcast", event: "signal", payload: sig });
+      return result === "ok";
+    } finally {
+      await supabase.removeChannel(ch);
+    }
   }
 
   async function sendOnCall(sig: Signal) {
     const ch = callChanRef.current;
     if (!ch) return false;
-    // Supabase can silently reject/drop a broadcast while the channel is still joining.
-    // Waiting for SUBSCRIBED prevents the accept/offer/answer handshake from racing the join.
-    const state = ch.state;
-    if (state !== "joined") {
-      await new Promise<void>((resolve) => {
+    if (ch.state !== "joined") {
+      const joined = await new Promise<boolean>((resolve) => {
+        let done = false;
+        const finish = (ok: boolean) => { if (!done) { done = true; resolve(ok); } };
         const started = Date.now();
         const wait = () => {
-          if (ch.state === "joined" || Date.now() - started > 8000) return resolve();
+          if (ch.state === "joined") return finish(true);
+          if (Date.now() - started >= 8000) return finish(false);
           setTimeout(wait, 25);
         };
         wait();
       });
-    }
-    if (ch.state !== "joined") {
-      console.warn("call signaling channel is not joined:", ch.state);
-      return false;
+      if (!joined) return false;
     }
     const result = await ch.send({ type: "broadcast", event: "signal", payload: sig });
-    if (result !== "ok") console.warn("call signal was not delivered:", result);
+    if (result !== "ok") console.warn("call signal delivery failed:", sig.kind, result);
     return result === "ok";
   }
+
 
   function cleanup(next: Phase) {
     clearTimeout(ringTimer.current); clearInterval(durationTimer.current);
@@ -103,7 +118,12 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
     const remote = new MediaStream();
     setRemoteStream(remote);
-    pc.ontrack = (e) => e.streams[0]?.getTracks().forEach((t) => remote.addTrack(t));
+    pc.ontrack = (e) => {
+      if (e.streams[0]) e.streams[0].getTracks().forEach((t) => {
+        if (!remote.getTracks().some((rt) => rt.id === t.id)) remote.addTrack(t);
+      });
+      else if (!remote.getTracks().some((rt) => rt.id === e.track.id)) remote.addTrack(e.track);
+    };
     // ICE candidates go on the per-call channel: both sides are already subscribed to it
     // (the caller since start(), the callee since it received the invite).
     pc.onicecandidate = (e) => { if (e.candidate) sendOnCall({ kind: "ice", callId, candidate: e.candidate.toJSON() }); };
@@ -112,7 +132,8 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
         setPhase("connected"); clearTimeout(ringTimer.current);
         durationTimer.current = setInterval(() => setSeconds((s) => s + 1), 1000);
       }
-      if (pc.connectionState === "failed") { setError("تماس قطع شد."); cleanup("idle"); }
+      if (pc.connectionState === "failed") { setError("اتصال WebRTC برقرار نشد. ممکن است شبکه یا TURN مشکل داشته باشد."); cleanup("idle"); }
+      if (pc.connectionState === "disconnected") setError("ارتباط شبکه ناپایدار است...");
     };
     return pc;
   }
@@ -123,17 +144,20 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     const callId = crypto.randomUUID();
     callIdRef.current = callId; setPeer({ id: targetUserId, name: targetName, avatar: targetAvatar }); setVideo(withVideo); setPhase("ringing-out");
     const callCh = supabase.channel("call:" + callId)
-      .on("broadcast", { event: "signal" }, ({ payload }) => onCallSignal(payload as Signal, targetUserId));
+      .on("broadcast", { event: "signal" }, ({ payload }) => { void onCallSignal(payload as Signal, targetUserId); });
     callChanRef.current = callCh;
-    await new Promise<void>((resolve) => {
+    const joined = await new Promise<boolean>((resolve) => {
       let settled = false;
-      const done = () => { if (!settled) { settled = true; resolve(); } };
+      const done = (ok: boolean) => { if (!settled) { settled = true; resolve(ok); } };
       callCh.subscribe((status) => {
-        if (status === "SUBSCRIBED" || status === "CHANNEL_ERROR" || status === "TIMED_OUT") done();
+        if (status === "SUBSCRIBED") done(true);
+        else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") done(false);
       });
-      setTimeout(done, 8000);
+      setTimeout(() => done(false), 8000);
     });
-    await sendTo(targetUserId, { kind: "invite", callId, from: userId, fromName: myName, fromAvatar: myAvatar, video: withVideo, conversationId: "" });
+    if (!joined) { setError("اتصال سرویس تماس برقرار نشد."); cleanup("idle"); return; }
+    const sent = await sendTo(targetUserId, { kind: "invite", callId, from: userId, fromName: myName, fromAvatar: myAvatar, video: withVideo, conversationId: "" });
+    if (!sent) { setError("ارسال درخواست تماس ناموفق بود."); cleanup("idle"); return; }
     ringTimer.current = setTimeout(() => { sendTo(targetUserId, { kind: "cancel", callId }); setError("پاسخی داده نشد."); cleanup("idle"); }, RING_TIMEOUT_MS);
   }
 
@@ -169,23 +193,40 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     if (sig.callId !== callIdRef.current) return;
     if (sig.kind === "accept") {
       setPhase("connecting");
-      const pc = await buildPeerConnection(sig.callId, video, targetUserId);
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      sendOnCall({ kind: "offer", callId: sig.callId, sdp: offer });
+      try {
+        const pc = await buildPeerConnection(sig.callId, video, targetUserId);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        const sdp = pc.localDescription || offer;
+        if (!(await sendOnCall({ kind: "offer", callId: sig.callId, sdp }))) setError("ارسال اطلاعات تماس ناموفق بود.");
+      } catch (e) {
+        console.error("call offer failed", e);
+        setError("ایجاد اتصال تماس ناموفق بود.");
+      }
     } else if (sig.kind === "offer") {
       const pc = pcRef.current; if (!pc) return;
-      await pc.setRemoteDescription(sig.sdp);
-      for (const c of pendingIce.current) await pc.addIceCandidate(c).catch(() => {});
-      pendingIce.current = [];
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      sendOnCall({ kind: "answer", callId: sig.callId, sdp: answer });
+      try {
+        await pc.setRemoteDescription(sig.sdp);
+        for (const c of pendingIce.current) await pc.addIceCandidate(c).catch(() => {});
+        pendingIce.current = [];
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        const sdp = pc.localDescription || answer;
+        if (!(await sendOnCall({ kind: "answer", callId: sig.callId, sdp }))) setError("ارسال پاسخ تماس ناموفق بود.");
+      } catch (e) {
+        console.error("call answer failed", e);
+        setError("پاسخ WebRTC ایجاد نشد.");
+      }
     } else if (sig.kind === "answer") {
       const pc = pcRef.current; if (!pc) return;
-      await pc.setRemoteDescription(sig.sdp);
-      for (const c of pendingIce.current) await pc.addIceCandidate(c).catch(() => {});
-      pendingIce.current = [];
+      try {
+        await pc.setRemoteDescription(sig.sdp);
+        for (const c of pendingIce.current) await pc.addIceCandidate(c).catch(() => {});
+        pendingIce.current = [];
+      } catch (e) {
+        console.error("call remote answer failed", e);
+        setError("پاسخ تماس دریافت شد ولی اعمال نشد.");
+      }
     } else if (sig.kind === "ice") {
       const pc = pcRef.current;
       if (pc?.remoteDescription) await pc.addIceCandidate(sig.candidate).catch(() => {});
@@ -206,7 +247,7 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
         if (phaseRef.current !== "idle") { supabase.channel("call:" + sig.callId).send({ type: "broadcast", event: "signal", payload: { kind: "decline", callId: sig.callId, reason: "busy" } }); return; }
         callIdRef.current = sig.callId; setPeer({ id: sig.from, name: sig.fromName, avatar: sig.fromAvatar }); setVideo(sig.video); setError(""); setPhase("ringing-in");
         const callCh = supabase.channel("call:" + sig.callId)
-          .on("broadcast", { event: "signal" }, ({ payload: p2 }) => onCallSignal(p2 as Signal, sig.from));
+          .on("broadcast", { event: "signal" }, ({ payload: p2 }) => { void onCallSignal(p2 as Signal, sig.from); });
         callChanRef.current = callCh;
         callCh.subscribe((status) => {
           if (status !== "SUBSCRIBED") console.warn("incoming call channel status:", status);
@@ -226,14 +267,16 @@ export function CallOverlay(call: ReturnType<typeof useCallManager>) {
   const { phase, video, peer, muted, camOff, seconds, error, localStream, remoteStream, accept, decline, hangup, toggleMute, toggleCam } = call;
   const localRef = useRef<HTMLVideoElement>(null);
   const remoteRef = useRef<HTMLVideoElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   useEffect(() => { if (localRef.current) localRef.current.srcObject = localStream; }, [localStream]);
   useEffect(() => { if (remoteRef.current) remoteRef.current.srcObject = remoteStream; }, [remoteStream]);
+  useEffect(() => { if (audioRef.current) audioRef.current.srcObject = remoteStream; }, [remoteStream]);
 
   if (phase === "idle") return error ? <div className="toast">{error}</div> : null;
   const label = phase === "ringing-out" ? "در حال تماس..." : phase === "ringing-in" ? (video ? "تماس تصویری" : "تماس صوتی") : phase === "connecting" ? "در حال اتصال..." : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
   return <div className="call-overlay">
-    {video && remoteStream && phase === "connected" ? <video ref={remoteRef} autoPlay playsInline className="call-video remote" /> : null}
+    {remoteStream ? (video ? <video ref={remoteRef} autoPlay playsInline className="call-video remote" /> : <audio ref={audioRef} autoPlay />) : null}
     <div className="call-info"><Avatar url={peer?.avatar} label={peer?.name || "؟"} /><h2>{peer?.name}</h2><p>{label}</p></div>
     {video && localStream && (phase === "connecting" || phase === "connected") && <video ref={localRef} autoPlay playsInline muted className="call-video local" />}
     <div className="call-actions">
