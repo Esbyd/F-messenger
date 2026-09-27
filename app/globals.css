@@ -98,3 +98,15 @@ html[data-theme=light] .auth-status{color:#3a2fa0}
 html[data-theme=light] .toast{border-color:var(--line)}
 html[data-theme=light] .msg a{color:#4b3fb8}
 html[data-theme=light] .me .msg a{color:#e6e0ff}
+/* ---- v5: calling overlay ---- */
+.call-overlay{position:fixed;inset:0;z-index:50;background:#0a0e17ee;backdrop-filter:blur(6px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;color:#fff}
+.call-video.remote{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.call-video.local{position:absolute;bottom:110px;insetInlineEnd:20px;width:110px;height:150px;border-radius:14px;object-fit:cover;border:1px solid rgba(255,255,255,.25);box-shadow:0 10px 30px #0007}
+.call-info{position:relative;display:grid;place-items:center;gap:8px;text-align:center;z-index:1}
+.call-info .avatar{width:96px;height:96px;font-size:34px}
+.call-info h2{margin:0;font-size:20px}
+.call-info p{margin:0;color:#c8ccdb;font-size:14px}
+.call-actions{position:relative;display:flex;gap:18px;z-index:1}
+.call-btn{width:56px;height:56px;border-radius:50%;border:0;display:grid;place-items:center;background:rgba(255,255,255,.14);color:#fff}
+.call-btn.accept{background:#22c55e}
+.call-btn.decline{background:#e5484d}

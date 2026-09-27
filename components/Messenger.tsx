@@ -6,6 +6,7 @@ import { ArrowRight, BellOff, Check, CheckCheck, ChevronDown, ChevronUp, Copy, F
 import { Avatar, DELETED_TEXT, Linkified, byRecent, cleanQuery, convAvatar, convTitle, fmtDateTime, fmtSize, fmtTime, friendlyError, preview, safeUrl, uploadFile, type Conv, type Msg, type Peer, type Reaction } from "./shared";
 import SettingsModal from "./SettingsModal";
 import InfoPanel from "./InfoPanel";
+import { CallOverlay, useCallManager } from "./CallModal";
 
 const REACTS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 const fmtClock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -37,6 +38,7 @@ export default function Messenger({ userId }: { userId: string }) {
   const [fontScale, setFontScale] = useState(1);
   const [notice, setNotice] = useState("");
   const [profile, setProfile] = useState<any>(null);
+  const call = useCallManager(supabase, userId, profile?.display_name || profile?.username || "کاربر", profile?.avatar_url || null);
   const [userResults, setUserResults] = useState<any[]>([]);
   const [groupResults, setGroupResults] = useState<any[]>([]);
   const [newGroup, setNewGroup] = useState(false);
@@ -475,6 +477,12 @@ export default function Messenger({ userId }: { userId: string }) {
 
   async function logout() { await supabase.auth.signOut(); location.href = "/"; }
 
+  function startCall(withVideo: boolean) {
+    const p = active?.peer;
+    if (!active || active.is_group || !p) return headerNotice("تماس فقط در گفتگوی خصوصی ممکن است.");
+    call.start(p.id, p.display_name || p.username || "کاربر", p.avatar_url || null, withVideo);
+  }
+
   const q = query.trim().toLocaleLowerCase();
   const filtered = convs.filter((c) => !q || convTitle(c).toLocaleLowerCase().includes(q) || (c.last?.body || "").toLocaleLowerCase().includes(q));
   const showResults = cleanQuery(query).length >= 2;
@@ -507,8 +515,8 @@ export default function Messenger({ userId }: { userId: string }) {
         <Avatar url={active ? convAvatar(active) : null} label={active ? convTitle(active) : "؟"}>{onlineIds.length > 0 && <span className="online" />}</Avatar>
         <div onClick={() => active && setShowInfo(true)} style={{ cursor: active ? "pointer" : "default" }}><h2>{active ? convTitle(active) : "گفتگو"}</h2><p>{headerStatus}</p></div></div>
         <div className="header-actions">
-          <button className="icon-btn" aria-label="تماس صوتی" title="تماس صوتی" onClick={() => headerNotice("تماس صوتی هنوز در این نسخه فعال نشده است.")}><Phone size={17} /></button>
-          <button className="icon-btn" aria-label="تماس تصویری" title="تماس تصویری" onClick={() => headerNotice("تماس تصویری هنوز در این نسخه فعال نشده است.")}><Video size={17} /></button>
+          <button className="icon-btn" aria-label="تماس صوتی" title="تماس صوتی" onClick={() => startCall(false)}><Phone size={17} /></button>
+          <button className="icon-btn" aria-label="تماس تصویری" title="تماس تصویری" onClick={() => startCall(true)}><Video size={17} /></button>
           <div className="header-menu-wrap"><button className="icon-btn" aria-label="بیشتر" title="بیشتر" onClick={() => setShowHeaderMenu((v) => !v)}><MoreHorizontal size={17} /></button>
             {showHeaderMenu && <div className="header-menu">
               <button disabled={!active} onClick={() => { setShowInfo(true); setShowHeaderMenu(false); }}><Users size={15} /> اطلاعات {active?.is_group ? "گروه" : "کاربر"}</button>
@@ -581,6 +589,7 @@ export default function Messenger({ userId }: { userId: string }) {
     </section>
 
     {notice && <div className="toast">{notice}</div>}
+    <CallOverlay {...call} />
     {fwd && <div className="modal-backdrop" onClick={() => setFwd(null)}><div className="modal" onClick={(e) => e.stopPropagation()}><button className="close" aria-label="بستن" onClick={() => setFwd(null)}><X /></button><h2>فوروارد به...</h2>
       {convs.map((c) => <button key={c.id} className="chat" style={{ width: "100%" }} onClick={() => forwardTo(c)}><Avatar url={convAvatar(c)} label={convTitle(c)} /><div className="chat-main"><div className="chat-name">{convTitle(c)}</div></div></button>)}</div></div>}
     {showSettings && <SettingsModal supabase={supabase} userId={userId} profile={profile} notifications={notifications} onToggleNotifications={toggleNotifications} fontScale={fontScale} onFontScale={changeFontScale} theme={theme} onTheme={changeTheme} onSaved={() => load()} onClose={() => setShowSettings(false)} onLogout={logout} />}
