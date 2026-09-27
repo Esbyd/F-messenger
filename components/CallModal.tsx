@@ -60,6 +60,7 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
   const ringTimer = useRef<ReturnType<typeof setTimeout> | undefined>();
   const durationTimer = useRef<ReturnType<typeof setInterval> | undefined>();
   const inboxRef = useRef<ReturnType<SupabaseClient["channel"]> | null>(null);
+  const outboundRef = useRef<Map<string, { channel: ReturnType<SupabaseClient["channel"]>; ready: Promise<void> }>>(new Map());
   const inboxReadyRef = useRef<Promise<void> | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const remoteIceQueueRef = useRef<RTCIceCandidateInit[]>([]);
@@ -82,6 +83,8 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     pendingIceRef.current = [];
     remoteIceQueueRef.current = [];
     inviteSentRef.current = false;
+    for (const { channel } of outboundRef.current.values()) void supabase.removeChannel(channel);
+    outboundRef.current.clear();
     setSeconds(0);
     setMuted(false);
     setCamOff(false);
@@ -92,28 +95,57 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     }
   }
 
-  async function sendTo(targetUserId: string, signal: Signal) {
-    // Never drop an invite just because the Realtime channel is still joining.
-    // The previous implementation returned false here, which made the call button
-    // appear to work while no invite was actually sent.
-    const ready = inboxReadyRef.current;
-    if (ready) {
-      try {
-        await ready;
-      } catch (e) {
-        console.warn("call inbox failed to subscribe", targetUserId, e);
-        return false;
-      }
+  async function getOutboundChannel(targetUserId: string) {
+    const existing = outboundRef.current.get(targetUserId);
+    if (existing) {
+      await existing.ready;
+      return existing.channel;
     }
 
-    const ch = inboxRef.current;
-    if (!ch || ch.state !== "joined") {
-      console.warn("call inbox is not ready", targetUserId, ch?.state);
+    // IMPORTANT: Supabase Broadcast is topic-based. Sending to
+    // `calls:<target>` does not deliver anything unless THIS client also
+    // joins that topic. The old implementation only joined `calls:<userId>`,
+    // so invites were sent to a topic the caller was not subscribed to.
+    const channel = supabase.channel("calls:" + targetUserId, { config: { broadcast: { ack: true } } });
+    let resolveReady!: () => void;
+    let rejectReady!: (reason?: unknown) => void;
+    let settled = false;
+    const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+    outboundRef.current.set(targetUserId, { channel, ready });
+    channel.subscribe((status) => {
+      if (status === "SUBSCRIBED") {
+        if (!settled) { settled = true; resolveReady(); }
+      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        if (!settled) { settled = true; rejectReady(new Error(status)); }
+      }
+    });
+    const timeout = setTimeout(() => {
+      if (!settled) { settled = true; rejectReady(new Error("CALL_OUTBOX_TIMEOUT")); }
+    }, 10000);
+    try {
+      await ready;
+      return channel;
+    } catch (e) {
+      clearTimeout(timeout);
+      outboundRef.current.delete(targetUserId);
+      void supabase.removeChannel(channel);
+      throw e;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async function sendTo(targetUserId: string, signal: Signal) {
+    try {
+      const ch = await getOutboundChannel(targetUserId);
+      if (ch.state !== "joined") return false;
+      const result = await ch.send({ type: "broadcast", event: "signal", payload: signal });
+      if (result !== "ok") console.warn("call signal send failed", result, signal.kind);
+      return result === "ok";
+    } catch (e) {
+      console.error("call signaling channel failed", targetUserId, signal.kind, e);
       return false;
     }
-    const result = await ch.send({ type: "broadcast", event: "signal", payload: signal });
-    if (result !== "ok") console.warn("call signal send failed", result, signal.kind);
-    return result === "ok";
   }
 
   async function createPeer(withVideo: boolean, peerId: string) {
