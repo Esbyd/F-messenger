@@ -47,3 +47,7 @@ npm run dev
 - کلید `service_role` را هرگز در متغیرهای `NEXT_PUBLIC_*` یا کد کلاینت نگذارید.
 - امنیت واقعی با RLS در Supabase است، نه رابط کاربری.
 - باکت `chat-files` فعلاً عمومی است؛ برای محیط واقعی بهتر است خصوصی شود و از Signed URL استفاده کنید.
+
+### Call fix
+Run `supabase/005_calls_channels_private.sql` in the Supabase SQL Editor after the base schema.
+The call signaling policy must allow the caller to receive `answer` and `ice` rows addressed back to them.

@@ -52,10 +52,36 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
   const pendingIce = useRef<RTCIceCandidateInit[]>([]);
   const phaseRef = useRef<Phase>("idle"); phaseRef.current = phase;
 
-  function sendTo(userTarget: string, sig: Signal) {
-    supabase.channel("calls:" + userTarget).send({ type: "broadcast", event: "signal", payload: sig });
+  async function sendTo(userTarget: string, sig: Signal) {
+    const ch = supabase.channel("calls:" + userTarget);
+    const result = await ch.send({ type: "broadcast", event: "signal", payload: sig });
+    if (result !== "ok") console.warn("call invite signal was not delivered:", result);
   }
-  function sendOnCall(sig: Signal) { callChanRef.current?.send({ type: "broadcast", event: "signal", payload: sig }); }
+
+  async function sendOnCall(sig: Signal) {
+    const ch = callChanRef.current;
+    if (!ch) return false;
+    // Supabase can silently reject/drop a broadcast while the channel is still joining.
+    // Waiting for SUBSCRIBED prevents the accept/offer/answer handshake from racing the join.
+    const state = ch.state;
+    if (state !== "joined") {
+      await new Promise<void>((resolve) => {
+        const started = Date.now();
+        const wait = () => {
+          if (ch.state === "joined" || Date.now() - started > 8000) return resolve();
+          setTimeout(wait, 25);
+        };
+        wait();
+      });
+    }
+    if (ch.state !== "joined") {
+      console.warn("call signaling channel is not joined:", ch.state);
+      return false;
+    }
+    const result = await ch.send({ type: "broadcast", event: "signal", payload: sig });
+    if (result !== "ok") console.warn("call signal was not delivered:", result);
+    return result === "ok";
+  }
 
   function cleanup(next: Phase) {
     clearTimeout(ringTimer.current); clearInterval(durationTimer.current);
@@ -96,8 +122,18 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     setError("");
     const callId = crypto.randomUUID();
     callIdRef.current = callId; setPeer({ id: targetUserId, name: targetName, avatar: targetAvatar }); setVideo(withVideo); setPhase("ringing-out");
-    callChanRef.current = supabase.channel("call:" + callId).on("broadcast", { event: "signal" }, ({ payload }) => onCallSignal(payload as Signal, targetUserId)).subscribe();
-    sendTo(targetUserId, { kind: "invite", callId, from: userId, fromName: myName, fromAvatar: myAvatar, video: withVideo, conversationId: "" });
+    const callCh = supabase.channel("call:" + callId)
+      .on("broadcast", { event: "signal" }, ({ payload }) => onCallSignal(payload as Signal, targetUserId));
+    callChanRef.current = callCh;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => { if (!settled) { settled = true; resolve(); } };
+      callCh.subscribe((status) => {
+        if (status === "SUBSCRIBED" || status === "CHANNEL_ERROR" || status === "TIMED_OUT") done();
+      });
+      setTimeout(done, 8000);
+    });
+    await sendTo(targetUserId, { kind: "invite", callId, from: userId, fromName: myName, fromAvatar: myAvatar, video: withVideo, conversationId: "" });
     ringTimer.current = setTimeout(() => { sendTo(targetUserId, { kind: "cancel", callId }); setError("پاسخی داده نشد."); cleanup("idle"); }, RING_TIMEOUT_MS);
   }
 
@@ -107,19 +143,22 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     clearTimeout(ringTimer.current); setPhase("connecting");
     try {
       await buildPeerConnection(callId, video, target);
-      sendOnCall({ kind: "accept", callId });
+      await sendOnCall({ kind: "accept", callId });
     } catch { setError("دسترسی به میکروفون یا دوربین داده نشد."); decline(); }
   }
 
-  function decline(reason: "declined" | "busy" = "declined") {
+  async function decline(reason: "declined" | "busy" = "declined") {
     const callId = callIdRef.current, target = peer?.id;
-    if (callId && target) sendOnCall({ kind: "decline", callId, reason });
+    if (callId && target) await sendOnCall({ kind: "decline", callId, reason });
     cleanup("idle");
   }
 
-  function hangup() {
+  async function hangup() {
     const callId = callIdRef.current, target = peer?.id;
-    if (callId && target) { sendOnCall({ kind: "end", callId }); sendTo(target, { kind: "end", callId }); }
+    if (callId && target) {
+      await sendOnCall({ kind: "end", callId });
+      await sendTo(target, { kind: "end", callId });
+    }
     cleanup("idle");
   }
 
@@ -166,7 +205,12 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
       if (sig.kind === "invite") {
         if (phaseRef.current !== "idle") { supabase.channel("call:" + sig.callId).send({ type: "broadcast", event: "signal", payload: { kind: "decline", callId: sig.callId, reason: "busy" } }); return; }
         callIdRef.current = sig.callId; setPeer({ id: sig.from, name: sig.fromName, avatar: sig.fromAvatar }); setVideo(sig.video); setError(""); setPhase("ringing-in");
-        callChanRef.current = supabase.channel("call:" + sig.callId).on("broadcast", { event: "signal" }, ({ payload: p2 }) => onCallSignal(p2 as Signal, sig.from)).subscribe();
+        const callCh = supabase.channel("call:" + sig.callId)
+          .on("broadcast", { event: "signal" }, ({ payload: p2 }) => onCallSignal(p2 as Signal, sig.from));
+        callChanRef.current = callCh;
+        callCh.subscribe((status) => {
+          if (status !== "SUBSCRIBED") console.warn("incoming call channel status:", status);
+        });
         ringTimer.current = setTimeout(() => cleanup("idle"), RING_TIMEOUT_MS);
       } else if (sig.kind === "cancel" && sig.callId === callIdRef.current) { cleanup("idle"); }
     }).subscribe();

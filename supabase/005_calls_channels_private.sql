@@ -29,7 +29,9 @@ with check (
   )
 );
 drop policy if exists "signal_select" on public.call_signals;
-create policy "signal_select" on public.call_signals for select to authenticated using (to_user = auth.uid());
+create policy "signal_select" on public.call_signals for select to authenticated using (
+  to_user = auth.uid() or from_user = auth.uid()
+);
 drop policy if exists "signal_delete" on public.call_signals;
 create policy "signal_delete" on public.call_signals for delete to authenticated using (to_user = auth.uid() or from_user = auth.uid());
 
