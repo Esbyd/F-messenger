@@ -7,6 +7,7 @@ import { Avatar } from "./shared";
 type Signal =
   | { kind: "invite"; callId: string; from: string; fromName: string; fromAvatar: string | null; video: boolean; offer: RTCSessionDescriptionInit }
   | { kind: "answer"; callId: string; from: string; sdp: RTCSessionDescriptionInit }
+  | { kind: "ice"; callId: string; from: string; candidate: RTCIceCandidateInit }
   | { kind: "decline"; callId: string; from: string; reason?: "declined" | "busy" }
   | { kind: "cancel" | "end"; callId: string; from: string };
 
@@ -18,23 +19,28 @@ const RING_TIMEOUT_MS = 30000;
 // This removes the most common race in browser-to-browser calls where ICE candidates
 // are broadcast before the other browser has joined the call channel.
 const ICE_SERVERS: RTCIceServer[] = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun.cloudflare.com:3478" },
-  { urls: "turn:openrelay.metered.ca:80", username: "openrelayproject", credential: "openrelayproject" },
-  { urls: "turn:openrelay.metered.ca:443", username: "openrelayproject", credential: "openrelayproject" },
-  { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelayproject", credential: "openrelayproject" },
+  { urls: "stun:stun.relay.metered.ca:80" },
+  {
+    urls: "turn:global.relay.metered.ca:80",
+    username: "876e763937dae8c31f3dba5d",
+    credential: "lXKh2fWftHcAxERu",
+  },
+  {
+    urls: "turn:global.relay.metered.ca:80?transport=tcp",
+    username: "876e763937dae8c31f3dba5d",
+    credential: "lXKh2fWftHcAxERu",
+  },
+  {
+    urls: "turn:global.relay.metered.ca:443",
+    username: "876e763937dae8c31f3dba5d",
+    credential: "lXKh2fWftHcAxERu",
+  },
+  {
+    urls: "turns:global.relay.metered.ca:443?transport=tcp",
+    username: "876e763937dae8c31f3dba5d",
+    credential: "lXKh2fWftHcAxERu",
+  },
 ];
-
-async function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 12000) {
-  if (pc.iceGatheringState === "complete") return;
-  await new Promise<void>((resolve) => {
-    let done = false;
-    const finish = () => { if (done) return; done = true; pc.removeEventListener("icegatheringstatechange", onChange); resolve(); };
-    const onChange = () => { if (pc.iceGatheringState === "complete") finish(); };
-    pc.addEventListener("icegatheringstatechange", onChange);
-    setTimeout(finish, timeoutMs);
-  });
-}
 
 export function useCallManager(supabase: SupabaseClient, userId: string, myName: string, myAvatar: string | null) {
   const [phase, setPhase] = useState<Phase>("idle");
@@ -51,6 +57,10 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
   const callIdRef = useRef<string | null>(null);
   const ringTimer = useRef<ReturnType<typeof setTimeout> | undefined>();
   const durationTimer = useRef<ReturnType<typeof setInterval> | undefined>();
+  const inboxRef = useRef<ReturnType<SupabaseClient["channel"]> | null>(null);
+  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const remoteIceQueueRef = useRef<RTCIceCandidateInit[]>([]);
+  const inviteSentRef = useRef(false);
   const phaseRef = useRef<Phase>("idle");
   phaseRef.current = phase;
 
@@ -66,6 +76,9 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     clearTimeout(ringTimer.current);
     clearInterval(durationTimer.current);
     stopMedia();
+    pendingIceRef.current = [];
+    remoteIceQueueRef.current = [];
+    inviteSentRef.current = false;
     setSeconds(0);
     setMuted(false);
     setCamOff(false);
@@ -77,24 +90,14 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
   }
 
   async function sendTo(targetUserId: string, signal: Signal) {
-    // We join a short-lived sender channel, but the recipient has a permanent
-    // subscription to the same user topic. The message is sent only after JOIN.
-    const ch = supabase.channel("calls:" + targetUserId);
-    try {
-      const joined = await new Promise<boolean>((resolve) => {
-        let finished = false;
-        const finish = (ok: boolean) => { if (!finished) { finished = true; resolve(ok); } };
-        ch.subscribe((status) => {
-          if (status === "SUBSCRIBED") finish(true);
-          if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") finish(false);
-        });
-        setTimeout(() => finish(false), 8000);
-      });
-      if (!joined) return false;
-      return (await ch.send({ type: "broadcast", event: "signal", payload: signal })) === "ok";
-    } finally {
-      await supabase.removeChannel(ch);
+    const ch = inboxRef.current;
+    if (!ch || ch.state !== "joined") {
+      console.warn("call inbox is not ready", targetUserId, ch?.state);
+      return false;
     }
+    const result = await ch.send({ type: "broadcast", event: "signal", payload: signal });
+    if (result !== "ok") console.warn("call signal send failed", result, signal.kind);
+    return result === "ok";
   }
 
   async function createPeer(withVideo: boolean, peerId: string) {
@@ -110,6 +113,15 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     pc.ontrack = (e) => {
       const tracks = e.streams[0]?.getTracks() || [e.track];
       tracks.forEach((t) => { if (!remote.getTracks().some((x) => x.id === t.id)) remote.addTrack(t); });
+    };
+    pc.onicecandidate = (e) => {
+      if (!e.candidate) return;
+      const candidate = e.candidate.toJSON();
+      if (inviteSentRef.current) {
+        void sendTo(peerId, { kind: "ice", callId: callIdRef.current || "", from: userId, candidate });
+      } else {
+        pendingIceRef.current.push(candidate);
+      }
     };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected") {
@@ -138,13 +150,19 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
       const pc = await createPeer(withVideo, targetUserId);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      await waitForIceGathering(pc);
-      const completeOffer = pc.localDescription;
-      if (!completeOffer) throw new Error("NO_OFFER");
+      const localOffer = pc.localDescription;
+      if (!localOffer) throw new Error("NO_OFFER");
+      // Ring immediately. ICE candidates are trickled separately so the callee does not
+      // wait for STUN/TURN gathering before seeing the incoming call.
       const sent = await sendTo(targetUserId, {
-        kind: "invite", callId, from: userId, fromName: myName, fromAvatar: myAvatar, video: withVideo, offer: completeOffer
+        kind: "invite", callId, from: userId, fromName: myName, fromAvatar: myAvatar, video: withVideo, offer: localOffer
       });
       if (!sent) throw new Error("SIGNAL_FAILED");
+      inviteSentRef.current = true;
+      const queued = pendingIceRef.current.splice(0);
+      for (const candidate of queued) {
+        await sendTo(targetUserId, { kind: "ice", callId, from: userId, candidate });
+      }
       ringTimer.current = setTimeout(async () => {
         await sendTo(targetUserId, { kind: "cancel", callId, from: userId });
         setError("پاسخی داده نشد.");
@@ -162,6 +180,13 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     }
   }
 
+  async function flushRemoteIce(pc: RTCPeerConnection) {
+    const queued = remoteIceQueueRef.current.splice(0);
+    for (const candidate of queued) {
+      try { await pc.addIceCandidate(candidate); } catch (e) { console.warn("queued ICE candidate rejected", e); }
+    }
+  }
+
   async function accept() {
     if (phaseRef.current !== "ringing-in") return;
     const callId = callIdRef.current;
@@ -173,12 +198,12 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     try {
       const pc = await createPeer(offer.video, target);
       await pc.setRemoteDescription(offer.sdp);
+      await flushRemoteIce(pc);
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
-      await waitForIceGathering(pc);
-      const completeAnswer = pc.localDescription;
-      if (!completeAnswer) throw new Error("NO_ANSWER");
-      const sent = await sendTo(target, { kind: "answer", callId, from: userId, sdp: completeAnswer });
+      const localAnswer = pc.localDescription;
+      if (!localAnswer) throw new Error("NO_ANSWER");
+      const sent = await sendTo(target, { kind: "answer", callId, from: userId, sdp: localAnswer });
       if (!sent) throw new Error("SIGNAL_FAILED");
     } catch (e) {
       console.error("call accept failed", e);
@@ -214,7 +239,8 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
   }
 
   useEffect(() => {
-    const ch = supabase.channel("calls:" + userId)
+    const ch = supabase.channel("calls:" + userId, { config: { broadcast: { ack: true } } });
+    inboxRef.current = ch
       .on("broadcast", { event: "signal" }, ({ payload }) => {
         const sig = payload as Signal;
         if (!sig || !sig.callId) return;
@@ -225,6 +251,7 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
             return;
           }
           callIdRef.current = sig.callId;
+          remoteIceQueueRef.current = [];
           pendingOfferRef.current = { sdp: sig.offer, video: sig.video };
           setPeer({ id: sig.from, name: sig.fromName || "کاربر", avatar: sig.fromAvatar || null });
           setVideo(sig.video);
@@ -240,10 +267,17 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
           if (!pc) return;
           clearTimeout(ringTimer.current);
           setPhase("connecting");
-          pc.setRemoteDescription(sig.sdp).catch((e) => {
+          pc.setRemoteDescription(sig.sdp).then(() => flushRemoteIce(pc)).catch((e) => {
             console.error("set answer failed", e);
             setError("پاسخ تماس دریافت شد ولی WebRTC نتوانست آن را اعمال کند.");
           });
+        } else if (sig.kind === "ice") {
+          const pc = pcRef.current;
+          if (!pc || !pc.remoteDescription) {
+            remoteIceQueueRef.current.push(sig.candidate);
+          } else {
+            pc.addIceCandidate(sig.candidate).catch((e) => console.warn("ICE candidate rejected", e));
+          }
         } else if (sig.kind === "decline") {
           setError(sig.reason === "busy" ? "طرف مقابل مشغول است." : "تماس رد شد.");
           cleanup("idle");
@@ -258,7 +292,8 @@ export function useCallManager(supabase: SupabaseClient, userId: string, myName:
     });
     return () => {
       alive = false;
-      supabase.removeChannel(ch);
+      if (inboxRef.current === ch) inboxRef.current = null;
+      void supabase.removeChannel(ch);
       cleanup("idle");
     };
     // The manager must have exactly one inbox subscription for the logged-in user.
