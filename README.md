@@ -24,6 +24,7 @@
    2. `supabase/002_improvements.sql`
    3. `supabase/003_features.sql`
    4. `supabase/004_social.sql`
+   5. `supabase/005_calls_channels_private.sql`
 5. در Supabase → Authentication → Providers → Email گزینه‌ی **Confirm email** را **خاموش** کنید
    (ثبت‌نام با نام کاربری از ایمیل ساختگی `@f-messenger.local` استفاده می‌کند و تأیید ایمیل هرگز کامل نمی‌شود).
 6. فایل `.env.local` را از روی `.env.example` بسازید و دو مقدار را پر کنید.
